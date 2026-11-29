@@ -1,6 +1,6 @@
 # WaThemer
 
-LSPosed module for theming WhatsApp and WhatsApp Business.
+LSPosed module for theming WhatsApp and WhatsApp Business, with Liquid Glass.
 
 ## Requirements
 
@@ -10,16 +10,27 @@ LSPosed module for theming WhatsApp and WhatsApp Business.
 
 ## Features
 
+- Liquid Glass, with an iOS style option (needs a wallpaper)
 - Colours: accent, background and text, plus per-element overrides
 - Bubbles: sent and received colours, 56 styles
 - Ticks: 89 styles, custom colours
 - Wallpaper and per-chat wallpaper, with dim and blur
-- Liquid Glass (needs a wallpaper)
 - Fonts: bundled or your own
 - iOS style icons
 - Snowfall
 - Themes: save, share, import
 - Theme store
+
+## Liquid Glass
+
+Blurred glass over your wallpaper, with edges that bend what is behind them. It covers the chat list, chats and their
+bubbles, the tab bar, menus, sheets, dialogs and the photo viewer.
+
+- iOS style Liquid Glass (experimental): Apple's glass, with a lens on the tab bar that follows your finger, glass
+  circles behind the header buttons and the tabs in WhatsApp for iPhone's order
+- Immersive Navbar: lists run down behind the tab bar
+- Dim bright areas: keeps text readable on bright wallpapers
+- Android 12 gets a simpler frost, without the bending
 
 ## Usage
 

@@ -328,6 +328,7 @@ object ThemeLibrary {
             values[Prefs.KEY_GLASS_MEDIA_VIEWER] = g.mediaViewer
             values[Prefs.KEY_GLASS_BRIGHT_CAP] = g.brightCap
             values[Prefs.KEY_GLASS_IMMERSIVE_NAV] = g.immersiveNav
+            values[Prefs.KEY_GLASS_IOS_STYLE] = g.iosStyle
         }
     }
 
@@ -452,6 +453,7 @@ object ThemeLibrary {
                 mediaViewer = prefs.glassMediaViewer,
                 brightCap = prefs.glassBrightCap,
                 immersiveNav = prefs.glassImmersiveNav,
+                iosStyle = prefs.glassIosStyle,
                 enabled = prefs.glassEnabled,
             ),
         )

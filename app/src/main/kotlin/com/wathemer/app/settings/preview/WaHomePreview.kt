@@ -57,11 +57,12 @@ fun WaHomePreview(
         }
 
         // ── Header: the icon pill, then the title ───────────────────
+        // Each focus alpha sits before its background, so a dimmed element dims its fill too.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(tokens.toolbarBg))
                 .alpha(focus.alphaFor(HomeFocus.Header))
+                .background(Color(tokens.toolbarBg))
                 .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -91,6 +92,7 @@ fun WaHomePreview(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .alpha(focus.alphaFor(HomeFocus.Search))
                 .background(Color(tokens.searchBarBg))
                 .padding(horizontal = 10.dp, vertical = 5.dp),
         ) {
@@ -108,8 +110,8 @@ fun WaHomePreview(
         }
 
         // ── Chat list body + the two floating buttons ─────────────────
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(tokens.chatlistBg))) {
-            Column(modifier = Modifier.fillMaxSize().alpha(focus.alphaFor(HomeFocus.ChatList))) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxSize().alpha(focus.alphaFor(HomeFocus.ChatList)).background(Color(tokens.chatlistBg))) {
                 ArchivedRow(tokens)
                 ChatListRow(tokens, name = "Mom", preview = "Sure, see you at 8", time = "10:16", unread = 2, initial = "M", ticks = 0)
                 ChatListRow(tokens, name = "Dad", preview = "Photo", time = "Yesterday", unread = 0, initial = "D", ticks = 2)

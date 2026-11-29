@@ -115,6 +115,7 @@ internal object GlassPopupMorph {
     private fun paneFor(host: FrameLayout): GlassBubblePane? {
         (host.getTag(paneTag) as? GlassBubblePane)?.let { if (it.parent === host) return it }
         val d = host.resources.displayMetrics.density
+        val fill = menuFill(MENU_SCRIM)
         val pane = GlassBubblePane(host.context).apply {
             // The popup pane's recipe: the snapshot is the composited screen, graded and lifted already.
             params = GlassParams(d).apply {
@@ -125,17 +126,18 @@ internal object GlassPopupMorph {
                 depthRatio = DEPTH_RATIO
                 maxDisplacePx = host.dp(DISPLACE_DP)
                 fresnelStrength = 0.5f
-                tintColor = MENU_SCRIM
+                tintColor = fill
                 saturation = 1f
                 bloom = 0f
                 transGamma = 1f
                 detail = 0f
+                if (IOS_STYLE) iosMenu()
             }
-            tint = { MENU_SCRIM }
+            tint = { fill }
             backdrop = { screenSnap ?: bubbleBackdrop(host) }
             placement = { if (screenSnap != null) screenSnapPlace else bubblePlacement(host) }
             dim = { 0f }
-            rimColor = glassTint(BUBBLE_RIM_ALPHA)
+            rimColor = if (IOS_STYLE) IOS_MENU_RIM else glassTint(BUBBLE_RIM_ALPHA)
             rimWidth = d
             collect = { out -> collect(out) }
         }

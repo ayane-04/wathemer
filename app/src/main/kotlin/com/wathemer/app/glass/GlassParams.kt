@@ -222,6 +222,10 @@ class GlassParams(var density: Float) {
     var brightCap: Float = defaultBrightCap
         set(v) { set(field, v.coerceIn(0f, 1f)) { field = it } }
 
+    /** iOS style's material for this pane; null is WaThemer's own glass. */
+    var ios: IosRecipe? = null
+        set(v) { set(field, v) { field = it } }
+
     // ── Rim stroke ─────────────────────────────────────────────────────────────────
     // A hard line on the silhouette. The light pass only ever makes a wide soft lobe.
 
@@ -254,5 +258,8 @@ class GlassParams(var density: Float) {
         @JvmStatic var defaultRimStrokePx: Float = 0f
         @JvmStatic var defaultRimStrokeAngle: Float = 90f
         @JvmStatic var defaultRimStrokeColor: Int = Color.WHITE
+
+        /** iOS style's most blur, a screen-px sigma from the Backdrop blur slider; 0 leaves Apple's frost uncapped. */
+        @JvmStatic var iosFrostCap: Float = 0f
     }
 }

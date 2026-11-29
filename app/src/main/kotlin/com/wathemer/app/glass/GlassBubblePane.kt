@@ -66,6 +66,8 @@ class GlassBubblePane(context: Context) : View(context) {
         const val FLAG_CONT = 8
         /** The bubble takes its pack's silhouette: no clamp to its row, and its rect carries a field. */
         const val FLAG_SHAPED = 16
+        /** The rect is a capsule: every corner at half its short side, whatever the pane's radius. */
+        const val FLAG_PILL = 32
     }
 
     var params: GlassParams = GlassParams(context.resources.displayMetrics.density)
@@ -175,8 +177,8 @@ class GlassBubblePane(context: Context) : View(context) {
             place = if (bmp != null) placement() else null
             t = tint()
             d = dim()
-            // The sharp source for the rim, once per draw; the record is the window's own.
-            rec = if (params.detail > 0f) GlassView.wallpaperRecordFor?.invoke(this) else null
+            // The sharp source for the rim, and iOS style's second copy, once per draw; the record is the window's own.
+            rec = if (params.detail > 0f || params.ios != null) GlassView.wallpaperRecordFor?.invoke(this) else null
         } catch (e: Throwable) {
             if (!loggedThrow) {
                 loggedThrow = true
@@ -209,6 +211,13 @@ class GlassBubblePane(context: Context) : View(context) {
                 radiiBuf[2] = rr
                 radiiBuf[3] = rr
                 radii = radiiBuf
+            } else if ((flag and FLAG_PILL) != 0) {
+                val cap = minOf(local.width(), local.height()) / 2f
+                radiiBuf[0] = cap
+                radiiBuf[1] = cap
+                radiiBuf[2] = cap
+                radiiBuf[3] = cap
+                radii = radiiBuf
             }
             // Guarded: an escape here takes WhatsApp's whole draw traversal down.
             runCatching {
@@ -223,6 +232,7 @@ class GlassBubblePane(context: Context) : View(context) {
                     sharpDim = if (rec != null && rec.bubbleDimFolded) rec.dimAlpha / 255f else 0f,
                     forceRim = forceRim,
                     mask = shown.refAt(i) as? MaskRef,
+                    rec = rec,
                 )
             }.onFailure {
                 if (!loggedThrow) {

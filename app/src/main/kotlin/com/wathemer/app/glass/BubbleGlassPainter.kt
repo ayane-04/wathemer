@@ -2,7 +2,10 @@ package com.wathemer.app.glass
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -18,12 +21,13 @@ import kotlin.math.sin
 /** One bubble of glass, a rounded rect or a pack silhouette, shared by every stamping surface and GlassBubbleDrawable so the material cannot drift; never cache a position here, a stale position is behind every artefact. */
 class BubbleGlassPainter(private val density: Float) {
 
-    /** Transmission, dim and light in one pass; null falls back to the panes' two programs below. */
-    private val fused: RuntimeShader? =
+    /** Transmission, dim and light in one pass, built on first use; null falls back to the panes' two programs below. */
+    private val fused: RuntimeShader? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassShader.newBubbleShader() else null
+    }
 
-    /** The pack's outline is only the glass edge where that program runs; without it the bubble keeps the rounded rect. */
-    val shapesMasks: Boolean get() = fused != null
+    /** The pack's outline is only the glass edge where a program that reads it runs; without one the bubble keeps the rounded rect. */
+    fun shapesMasks(ios: Boolean): Boolean = if (ios) iosShader != null else fused != null
 
     // Compiled only when a bubble has no bitmap to transmit or the fused program failed.
     private val light: RuntimeShader? by lazy {
@@ -140,8 +144,17 @@ class BubbleGlassPainter(private val density: Float) {
         forceRim: Boolean = false,
         /** The pack silhouette this bubble takes as its edge, fused path only; null keeps the rounded rect. */
         mask: MaskRef? = null,
+        /** The window's record, for iOS style's two copies; null leaves it [bmp] alone. */
+        rec: WallpaperRecord? = null,
+        /** A colour iOS style lays over its glass, straight; only a selection carries one. */
+        iosTint: Int = 0,
     ) {
         if (clip.width() <= 0f || clip.height() <= 0f) return
+        val ios = params.ios
+        if (ios != null) {
+            paintIos(canvas, clip, ios, params.cornerRadius, bmp, place, rec, screenX, screenY, dim, fadeLineScreenY, fadeLen, radii, mask, iosTint)
+            return
+        }
         val rcap = minOf(clip.height() / 2f, clip.width() / 2f)
         val r = minOf(params.cornerRadius, rcap)
         // The shader's shape is its radii, so they are clamped like the path's; unclamped, a short bubble bulges past its clip.
@@ -314,6 +327,280 @@ class BubbleGlassPainter(private val density: Float) {
         }
     }
 
+    // ── iOS style ──────────────────────────────────────────────────────────────────────
+    // Apple's material over the same copies, in its own program; a painter that never draws iOS compiles nothing for it.
+    private val iosShader: RuntimeShader? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassShader.newIosStampShader() else null
+    }
+    private val iosPaint = Paint()
+    private val flatPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val liftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.PLUS }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val hairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val iosRadii = FloatArray(4)
+    private var softShader: BitmapShader? = null
+    private var softOf: Bitmap? = null
+    private val softMatrix = Matrix()
+    private val inverse = Matrix()
+    private val samplePts = FloatArray(18)
+    private var flatFilters = HashMap<Int, ColorFilter>()
+    private var flatFiltersOf: IosRecipe? = null
+
+    // What the program last got; each draw op keeps the uniforms it was recorded with, so only what moved is sent.
+    private var sentRecipe: IosRecipe? = null
+    private var sentW = Float.NaN
+    private var sentH = Float.NaN
+    private val sentRadii = FloatArray(4) { Float.NaN }
+    private var sentFade = Float.NaN
+    private var sentFadeLen = Float.NaN
+    private var sentDeepMix = Float.NaN
+    private var sentCopyDim = Float.NaN
+    private var sentFill = Float.NaN
+    private var sentAmbient = Float.NaN
+    private var sentTint = 0
+    private var tintSent = false
+    private var sentUseField = Float.NaN
+    private var sentFieldRange = Float.NaN
+
+    /** The light copy's shader, cached apart from the deep one's so a stamp binding both rebuilds neither. */
+    private fun softShaderFor(bmp: Bitmap): BitmapShader {
+        var ss = softShader
+        if (ss == null || softOf !== bmp) {
+            ss = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ss.filterMode = BitmapShader.FILTER_MODE_LINEAR
+            softShader = ss
+            softOf = bmp
+        }
+        return ss
+    }
+
+    /** iOS style: the stamp program over the deep copy and the light one, or Apple's frost without the bend where it cannot run. */
+    private fun paintIos(
+        canvas: Canvas,
+        clip: RectF,
+        ios: IosRecipe,
+        cornerRadius: Float,
+        bmp: Bitmap?,
+        place: Matrix?,
+        rec: WallpaperRecord?,
+        screenX: Float,
+        screenY: Float,
+        dim: Float,
+        fadeLineScreenY: Float,
+        fadeLen: Float,
+        radii: FloatArray?,
+        mask: MaskRef?,
+        tint: Int,
+    ) {
+        val w = clip.width()
+        val h = clip.height()
+        val rcap = minOf(w, h) / 2f
+        for (i in 0 until 4) iosRadii[i] = minOf(radii?.get(i) ?: cornerRadius, rcap)
+        // The record's copies where it has them; a caller with only its own bitmap gets that bitmap alone.
+        val recPlace = rec?.bubblePlacement
+        val fromRec = rec?.bubble != null && recPlace != null
+        val deep = if (fromRec) rec.bubble else bmp
+        val deepPlace = if (fromRec) recPlace else place
+        val copyDim = (if (fromRec) rec.bubbleDim else dim).coerceIn(0f, 1f)
+        val hasDeep = deep != null && deepPlace != null && deep.width > 0 && deep.height > 0 && !deep.isRecycled
+        val soft = if (fromRec) rec.selection else null
+        val softPlace = if (fromRec) rec.selectionPlacement else null
+        val hasSoft = hasDeep && soft != null && softPlace != null && soft.width > 0 && soft.height > 0 && !soft.isRecycled
+        val iw = w.toInt().coerceAtLeast(1)
+        val ih = h.toInt().coerceAtLeast(1)
+        // Apple's frost for this size, never past the slider's, as the panes are held.
+        val cap = GlassParams.iosFrostCap
+        val frost = ios.sigma(density, iw, ih).let { if (cap > 0f) minOf(it, cap) else it }
+        val deepMix = if (hasSoft && rec != null) mixFor(frost, rec.selectionSigma, rec.bubbleSigma) else 1f
+        val fill = ios.fillOpacityAt(minOf(w, h) * 0.5f / density)
+        val avg = if (hasDeep) averageLuma(deep, deepPlace, screenX, screenY, w, h) * (1f - copyDim) else 0f
+        val ambient = ios.ambientLift * maxOf(avg - AMBIENT_FLOOR, 0f)
+        val rs = if (canvas.isHardwareAccelerated) iosShader else null
+        if (rs == null || !hasDeep) {
+            paintIosFlat(canvas, clip, ios, if (hasDeep) deep else null, deepPlace, screenX, screenY, copyDim, fill, avg, ambient, tint)
+            return
+        }
+        if (sentRecipe !== ios) {
+            GlassShader.applyIosStampRecipe(rs, ios, density)
+            sentRecipe = ios
+        }
+        if (w != sentW || h != sentH) {
+            rs.setFloatUniform("size", w, h)
+            sentW = w
+            sentH = h
+        }
+        if (!iosRadii.contentEquals(sentRadii)) {
+            rs.setFloatUniform("radii", iosRadii[0], iosRadii[1], iosRadii[2], iosRadii[3])
+            iosRadii.copyInto(sentRadii)
+        }
+        val fadeOffset = if (fadeLen > 0f) fadeLineScreenY - screenY else 0f
+        if (fadeOffset != sentFade || fadeLen != sentFadeLen) {
+            rs.setFloatUniform("fadeTop", fadeOffset, fadeLen)
+            sentFade = fadeOffset
+            sentFadeLen = fadeLen
+        }
+        if (deepMix != sentDeepMix) {
+            rs.setFloatUniform("deepMix", deepMix)
+            sentDeepMix = deepMix
+        }
+        if (copyDim != sentCopyDim) {
+            rs.setFloatUniform("copyDim", copyDim)
+            sentCopyDim = copyDim
+        }
+        if (fill != sentFill) {
+            rs.setFloatUniform("fillOpacity", fill)
+            sentFill = fill
+        }
+        if (ambient != sentAmbient) {
+            rs.setFloatUniform("ambient", ambient)
+            sentAmbient = ambient
+        }
+        if (!tintSent || tint != sentTint) {
+            rs.setFloatUniform(
+                "tint",
+                ((tint shr 16) and 0xFF) / 255f, ((tint shr 8) and 0xFF) / 255f, (tint and 0xFF) / 255f, (tint ushr 24) / 255f,
+            )
+            sentTint = tint
+            tintSent = true
+        }
+        val useField = if (mask != null) 1f else 0f
+        val fieldRange = if (mask != null) mask.field.rangePxFor(mask.w) else 0f
+        if (useField != sentUseField || fieldRange != sentFieldRange) {
+            rs.setFloatUniform("useField", useField)
+            rs.setFloatUniform("fieldRange", fieldRange)
+            sentUseField = useField
+            sentFieldRange = fieldRange
+        }
+        local.setTranslate(clip.left, clip.top)
+        rs.setLocalMatrix(local)
+        matrix.set(deepPlace)
+        matrix.postTranslate(-screenX, -screenY)
+        val cs = contentShaderFor(deep)
+        cs.setLocalMatrix(matrix)
+        // Every child rebound each draw, after its matrix, as the fused path does.
+        rs.setInputShader("content", cs)
+        if (hasSoft) {
+            softMatrix.set(softPlace)
+            softMatrix.postTranslate(-screenX, -screenY)
+            val ss = softShaderFor(soft)
+            ss.setLocalMatrix(softMatrix)
+            rs.setInputShader("soft", ss)
+        } else {
+            rs.setInputShader("soft", cs)
+        }
+        if (mask != null) {
+            val f = mask.field
+            fieldMatrix.setScale(mask.w.toFloat() / f.bitmap.width, mask.h.toFloat() / f.bitmap.height)
+            f.shader.setLocalMatrix(fieldMatrix)
+            rs.setInputShader("field", f.shader)
+        } else {
+            rs.setInputShader("field", cs)
+        }
+        iosPaint.shader = rs
+        canvas.drawRect(clip.left - 1f, clip.top - 1f, clip.right + 1f, clip.bottom + 1f, iosPaint)
+    }
+
+    /** The deep copy's share of the frost: where this size's sigma falls between the light copy's and the deep one's. */
+    private fun mixFor(target: Float, softSigma: Float, deepSigma: Float): Float {
+        if (softSigma <= 0f || deepSigma <= softSigma) return 1f
+        return ((target - softSigma) / (deepSigma - softSigma)).coerceIn(0f, 1f)
+    }
+
+    /** The copy's mean brightness under the stamp from a 3 by 3 grid, as the panes' program takes it; 0 when it cannot be read. */
+    private fun averageLuma(bmp: Bitmap, place: Matrix, sx: Float, sy: Float, w: Float, h: Float): Float {
+        if (!place.invert(inverse)) return 0f
+        var k = 0
+        for (j in 0 until 3) {
+            for (i in 0 until 3) {
+                samplePts[k++] = sx + w * (i + 0.5f) / 3f
+                samplePts[k++] = sy + h * (j + 0.5f) / 3f
+            }
+        }
+        inverse.mapPoints(samplePts)
+        val bw = bmp.width
+        val bh = bmp.height
+        var sum = 0f
+        try {
+            for (n in 0 until 9) {
+                val c = bmp.getPixel(samplePts[2 * n].toInt().coerceIn(0, bw - 1), samplePts[2 * n + 1].toInt().coerceIn(0, bh - 1))
+                sum += 0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)
+            }
+        } catch (e: IllegalStateException) {
+            // A hardware bitmap cannot be read back; the glass then takes no lift.
+            return 0f
+        }
+        return sum / (9f * 255f)
+    }
+
+    /** Apple's frost without the bend: the copy through the recipe's colour, its lift laid flat, the tint, then the hairline. */
+    private fun paintIosFlat(
+        canvas: Canvas,
+        clip: RectF,
+        ios: IosRecipe,
+        deep: Bitmap?,
+        deepPlace: Matrix?,
+        screenX: Float,
+        screenY: Float,
+        copyDim: Float,
+        fill: Float,
+        avg: Float,
+        ambient: Float,
+        tint: Int,
+    ) {
+        path.reset()
+        for (i in 0 until 4) {
+            pathRadii[i * 2] = iosRadii[i]
+            pathRadii[i * 2 + 1] = iosRadii[i]
+        }
+        path.addRoundRect(clip, pathRadii, Path.Direction.CW)
+        if (deep != null && deepPlace != null) {
+            matrix.set(deepPlace)
+            matrix.postTranslate(clip.left - screenX, clip.top - screenY)
+            val cs = contentShaderFor(deep)
+            cs.setLocalMatrix(matrix)
+            flatPaint.shader = cs
+            flatPaint.colorFilter = flatFilter(ios, fill, copyDim)
+            canvas.drawPath(path, flatPaint)
+            flatPaint.shader = null
+            // The lift is a per-pixel add in the program; flat, it takes the mean brightness for the pixel's own.
+            val lift = (ambient * (1f - 0.6f * avg) * 255f).toInt().coerceIn(0, 255)
+            if (lift > 0) {
+                liftPaint.color = Color.rgb(lift, lift, lift)
+                canvas.drawPath(path, liftPaint)
+            }
+        } else {
+            // Nothing to transmit: the recipe's fill alone over whatever is behind.
+            fillPaint.color = ((fill * 255f).toInt().coerceIn(0, 255) shl 24) or (ios.fillColor and 0xFFFFFF)
+            canvas.drawPath(path, fillPaint)
+        }
+        if (tint ushr 24 != 0) {
+            fillPaint.color = tint
+            canvas.drawPath(path, fillPaint)
+        }
+        val sw = IosFrost.rimBand(ios.rimMixWidth, ios.rimMixCut) * density
+        val a = IosFrost.rimAverage(ios.rimMix, ios.rimMixWidth, ios.rimMixCut)
+        if (sw > 0f && a > 0f) {
+            hairPaint.strokeWidth = sw
+            hairPaint.color = Color.argb((a * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+            val hs = sw / 2f
+            clip.inset(hs, hs)
+            // Uniform corners, as the stroke above draws them.
+            val r = (minOf(iosRadii[0], iosRadii[1], minOf(iosRadii[2], iosRadii[3])) - hs).coerceAtLeast(0f)
+            canvas.drawRoundRect(clip, r, r, hairPaint)
+            clip.inset(-hs, -hs)
+        }
+    }
+
+    /** The recipe's colour as one matrix, keyed by its fill and the copy's dim to the 256th; a few sizes share each. */
+    private fun flatFilter(ios: IosRecipe, fill: Float, copyDim: Float): ColorFilter {
+        if (flatFiltersOf !== ios) {
+            flatFilters = HashMap()
+            flatFiltersOf = ios
+        }
+        val key = ((fill * 255f).toInt() shl 8) or (copyDim * 255f).toInt()
+        return flatFilters.getOrPut(key) { IosFrost.stampFilter(ios, (key shr 8) / 255f, (key and 0xFF) / 255f) }
+    }
+
     /** Point the stroke's gradient down the light axis and stretch it across this rect, without allocating. */
     private fun aimRimHighlight(box: RectF, angle: Float, color: Int) {
         var g = rimShader
@@ -343,5 +630,10 @@ class BubbleGlassPainter(private val density: Float) {
         tintPaint.shader = g
         // Opaque paint: the gradient's own stops carry the rim alpha, and the colour set above would square it.
         tintPaint.alpha = 255
+    }
+
+    private companion object {
+        /** Under this mean brightness the glass takes no lift, the panes' program's floor. */
+        const val AMBIENT_FLOOR = 0.2f
     }
 }

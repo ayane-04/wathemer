@@ -12,13 +12,17 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import com.wathemer.app.glass.BubbleGlassPainter
 import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.GlassParams
+import com.wathemer.app.glass.IosRecipe
+import com.wathemer.app.glass.WallpaperRecord
 
 /** Mutable and reused: the provider is asked for the outline on every invalidateOutline. */
 internal class CardOutline(
@@ -86,6 +90,9 @@ internal class SelectionPane(
     private val rimWidth: Float,
     private val sharp: () -> Bitmap?,
     private val placement: () -> Matrix?,
+    /** The row's window record and iOS style's recipe for it; a null recipe keeps WaThemer's row. */
+    private val record: () -> WallpaperRecord? = { null },
+    private val ios: () -> IosRecipe? = { null },
 ) : Drawable() {
     private val box = RectF()
     private val path = Path()
@@ -122,6 +129,9 @@ internal class SelectionPane(
         box.inset(insetX, insetY)
         if (box.width() <= 0f || box.height() <= 0f) return
         val r = minOf(radius, box.height() / 2f)
+        // iOS style: Apple's glass with the selection colour over it, so the row still reads as chosen.
+        val recipe = runCatching { ios() }.getOrNull()
+        if (recipe != null && canvas.isHardwareAccelerated && drawIos(canvas, recipe, r)) return
 
         val bmp = runCatching { sharp() }.getOrNull()
         val place = if (bmp != null) placement() else null
@@ -191,6 +201,34 @@ internal class SelectionPane(
         }
     }
 
+    /** The row as iOS style's glass through the selection painter; guarded whole and falling through to the fills. */
+    private fun drawIos(canvas: Canvas, recipe: IosRecipe, r: Float): Boolean {
+        return try {
+            val density = host.resources.displayMetrics.density
+            val p = iosParams ?: GlassParams(density).also { iosParams = it }
+            p.ios = recipe
+            p.cornerRadius = r
+            val rec = record()
+            host.getLocationOnScreen(at)
+            selectionPainter(density).paint(
+                canvas, box, p, 0, rec?.bubble, rec?.bubblePlacement,
+                screenX = at[0] + box.left, screenY = at[1] + box.top,
+                dim = rec?.bubbleDim ?: 0f, rimColor = 0, rimWidth = 0f,
+                rec = rec, iosTint = fill,
+            )
+            true
+        } catch (t: Throwable) {
+            if (!loggedOpticsThrow) {
+                loggedOpticsThrow = true
+                Log.w("WaThemer.Select", "row iOS glass threw, fills kept", t)
+            }
+            false
+        }
+    }
+
+    /** The recipe the painter reads for this row; built on the first iOS draw. */
+    private var iosParams: GlassParams? = null
+
     override fun setAlpha(alpha: Int) = Unit
     override fun setColorFilter(colorFilter: ColorFilter?) = Unit
 
@@ -251,6 +289,95 @@ internal class RowScrollWatch(private val host: View) :
     }
 }
 
+/** A row whose children carry glass placed by screen position: on any move each child re-records; detaches with its view. */
+internal class RowMoveWatch(private val host: ViewGroup) :
+    ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+    private val at = IntArray(2)
+    private var lastX = Int.MIN_VALUE
+    private var lastY = Int.MIN_VALUE
+    private var observing = false
+
+    fun arm() {
+        host.addOnAttachStateChangeListener(this)
+        if (host.isAttachedToWindow) attach()
+    }
+
+    private fun attach() {
+        if (observing) return
+        host.viewTreeObserver.addOnPreDrawListener(this)
+        observing = true
+    }
+
+    override fun onViewAttachedToWindow(v: View) = attach()
+
+    override fun onViewDetachedFromWindow(v: View) {
+        if (!observing) return
+        host.viewTreeObserver.removeOnPreDrawListener(this)
+        observing = false
+    }
+
+    override fun onPreDraw(): Boolean {
+        if (!host.isShown || host.width <= 0) return true
+        host.getLocationOnScreen(at)
+        if (at[0] != lastX || at[1] != lastY) {
+            lastX = at[0]
+            lastY = at[1]
+            for (i in 0 until host.childCount) host.getChildAt(i)?.invalidate()
+        }
+        return true
+    }
+}
+
+/** A list whose rows carry glass placed by screen position: a scroll offsets rows without a redraw, so all re-record once the first moves. */
+internal class ListRowsMoveWatch(private val list: ViewGroup) :
+    ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+    private val at = IntArray(2)
+    private var lastX = Int.MIN_VALUE
+    private var lastY = Int.MIN_VALUE
+    private var lastFirst = 0
+    private var lastTop = Int.MIN_VALUE
+    private var lastCount = -1
+    private var observing = false
+
+    fun arm() {
+        list.addOnAttachStateChangeListener(this)
+        if (list.isAttachedToWindow) attach()
+    }
+
+    private fun attach() {
+        if (observing) return
+        list.viewTreeObserver.addOnPreDrawListener(this)
+        observing = true
+    }
+
+    override fun onViewAttachedToWindow(v: View) = attach()
+
+    override fun onViewDetachedFromWindow(v: View) {
+        if (!observing) return
+        list.viewTreeObserver.removeOnPreDrawListener(this)
+        observing = false
+    }
+
+    override fun onPreDraw(): Boolean {
+        if (!list.isShown || list.width <= 0) return true
+        list.getLocationOnScreen(at)
+        val n = list.childCount
+        val first = if (n > 0) list.getChildAt(0) else null
+        // By hash, not a held reference, so a dropped row is never pinned.
+        val id = System.identityHashCode(first)
+        val top = first?.top ?: 0
+        if (at[0] != lastX || at[1] != lastY || id != lastFirst || top != lastTop || n != lastCount) {
+            lastX = at[0]
+            lastY = at[1]
+            lastFirst = id
+            lastTop = top
+            lastCount = n
+            for (i in 0 until n) list.getChildAt(i)?.invalidate()
+        }
+        return true
+    }
+}
+
 /** Detaches with its view: one listener per recycled row, left registered, accumulates for the window's life. */
 internal class FrostMoveWatch(private val host: View) :
     ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
@@ -279,7 +406,10 @@ internal class FrostMoveWatch(private val host: View) :
     }
 
     override fun onPreDraw(): Boolean {
-        if (host.background !is FrostDrawable || !host.isShown || host.width <= 0) return true
+        // A frost inset into part of the view still samples by position.
+        val bg = host.background
+        val frosted = bg is FrostDrawable || (bg is DrawableWrapper && bg.drawable is FrostDrawable)
+        if (!frosted || !host.isShown || host.width <= 0) return true
         host.getLocationOnScreen(at)
         if (at[0] != lastX || at[1] != lastY) {
             lastX = at[0]

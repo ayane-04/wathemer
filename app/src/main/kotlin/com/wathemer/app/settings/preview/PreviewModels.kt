@@ -7,12 +7,13 @@ import com.wathemer.app.settings.components.luminance
 enum class HomeFocus {
     None,
     Header,
+    Search,
     TabBar,
     ChatList,
     Fab,
 }
 
-/** Always 1f in practice, every caller passes None; the dimming is kept, never switched on. */
+/** 1f for the focused element and when nothing is focused, a dimmed value for the rest. */
 fun HomeFocus.alphaFor(element: HomeFocus): Float =
     if (this == HomeFocus.None || this == element) 1f else 0.30f
 

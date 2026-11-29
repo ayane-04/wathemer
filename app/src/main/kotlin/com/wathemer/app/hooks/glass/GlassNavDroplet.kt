@@ -2,7 +2,10 @@
 // Driven by the indicators' layout boxes, never their transforms: Material scales and fades them.
 package com.wathemer.app.hooks.glass
 
+import android.animation.ValueAnimator
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -51,6 +54,23 @@ internal object GlassNavDroplet {
 
     private const val STADIUM_SIDE_ROOM_DP = 4f
 
+    // iOS style: Apple's resting pill, the whole tab inset from the bar, a flat grey shift that slides as one piece.
+    private const val IOS_PILL_INSET_DP = 4f
+
+    private const val IOS_PILL_EXTRA_DP = 8f
+
+    /** A grey shift: lighter over the dark bar, darker over the light one. */
+    private const val IOS_PILL_DARK = 0x22FFFFFF
+
+    private const val IOS_PILL_LIGHT = 0x12000000
+
+    private const val IOS_PILL_STIFFNESS = 438f
+
+    private const val IOS_PILL_DAMPING = 0.78f
+
+    private var iosPill = false
+    private val barAt = IntArray(2)
+
     private val indicators = ArrayList<WeakReference<View>>()
     private var paneRef: WeakReference<GlassBubblePane>? = null
     private val at = IntArray(2)
@@ -80,6 +100,34 @@ internal object GlassNavDroplet {
         // Forced, because the menu view re-applies its own indicator drawable whenever it refreshes.
         forceBg(indicator, ColorDrawable(MASK_ARGB), "active tab pill")
         ensurePane(indicator)
+        runCatching { armPress(indicator) }
+            .onFailure { logOnce("tab press highlight threw: $it") }
+        if (IOS_STYLE) {
+            runCatching { GlassNavLens.armItem(indicator) }
+                .onFailure { XposedBridge.log("[$TAG] nav lens touch threw: $it") }
+        }
+    }
+
+    /** How long the lit pill takes to fade once the finger lifts. */
+    private const val PRESS_FADE_MS = 200
+
+    /** A lit pill on the tab's icon container while it is pressed; the stock tab draws no ripple, and a ripple would arm animators inside live captures. */
+    fun armPress(indicator: View) {
+        // iOS style's lens is the press feedback there.
+        if (IOS_STYLE) return
+        val container = indicator.parent as? FrameLayout ?: return
+        // A foreground already set is ours from a past attach or another owner's; either way it stays.
+        if (container.foreground != null) return
+        val lit = GradientDrawable().apply {
+            setColor(glassTint(CHIP_ALPHA_SELECTED / 2))
+            // Half the smaller side is all a corner can take, so this is a stadium at any size.
+            cornerRadius = 999f
+        }
+        container.foreground = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), lit)
+            setExitFadeDuration(PRESS_FADE_MS)
+        }
+        logOnce("tab press highlight armed")
     }
 
     /** The bar the indicators live in; its own reference first, then a walk for the layouts that differ. */
@@ -125,6 +173,22 @@ internal object GlassNavDroplet {
         pane.rimWidth = d
         // The hard line is the pill's edge: this pane transmits nothing, so the light pass leaves only the ring.
         pane.forceRim = true
+        if (IOS_STYLE) {
+            iosPill = true
+            val tint = if (isNight(nav)) IOS_PILL_DARK else IOS_PILL_LIGHT
+            pane.params.apply {
+                fresnelStrength = 0f
+                specStrength = 0f
+                sheenStrength = 0f
+                edgeShadow = 0f
+                tintColor = tint
+            }
+            // Faded by the held lens while it is up, as Apple's pill is.
+            pane.tint = { GlassNavLens.pillTint(tint) }
+            pane.rimColor = 0
+            pane.rimWidth = 0f
+            pane.forceRim = false
+        }
         pane.collect = { out -> collectDroplet(out) }
         // Index 0, so it draws under the icons and labels; sized from the bar's own box, never MATCH_PARENT.
         nav.addView(pane, 0, FrameLayout.LayoutParams(0, 0))
@@ -166,11 +230,65 @@ internal object GlassNavDroplet {
         return best
     }
 
+    /** iOS style: the item's whole cell, a little wider, inset from the bar; one spring, no stretch. */
+    private fun collectIosPill(container: View, out: RectList) {
+        val item = container.parent as? View ?: return
+        val bar = paneRef?.get()?.parent as? View ?: return
+        if (item.width <= 0 || bar.width <= 0 || bar.height <= 0) return
+        val d = item.resources.displayMetrics.density
+        val inset = IOS_PILL_INSET_DP * d
+        val w = item.width + IOS_PILL_EXTRA_DP * d
+        item.getLocationOnScreen(at)
+        bar.getLocationOnScreen(barAt)
+        val lo = barAt[0] + inset
+        val hi = maxOf(lo, barAt[0] + bar.width - inset - w)
+        val tl = (at[0] + item.width / 2f - w / 2f).coerceIn(lo, hi)
+        val now = SystemClock.uptimeMillis()
+        // With the phone's animations off the pill lands at once, as the lens does.
+        if (edgeL.isNaN() || !ValueAnimator.areAnimatorsEnabled()) {
+            edgeL = tl
+            velL = 0f
+            lastMs = now
+        }
+        var leftMs = (now - lastMs).coerceIn(1L, MAX_CATCHUP_MS)
+        lastMs = now
+        while (leftMs > 0) {
+            val stepMs = minOf(leftMs, STEP_MS)
+            leftMs -= stepMs
+            val dt = stepMs / 1000f
+            velL += (-IOS_PILL_STIFFNESS * (edgeL - tl) - 2f * IOS_PILL_DAMPING * sqrt(IOS_PILL_STIFFNESS) * velL) * dt
+            edgeL += velL * dt
+        }
+        if (abs(tl - edgeL) < 0.5f && abs(velL) < 1f) {
+            edgeL = tl
+            velL = 0f
+        }
+        edgeR = edgeL + w
+        out.add(edgeL, barAt[1] + inset, edgeR, barAt[1] + bar.height - inset)
+    }
+
     /** One rect, its edges sprung; the pane redraws only while they move, so a settled drop is free. */
     private fun collectDroplet(out: RectList) {
         val target = selectedIndicator() ?: return
         // The container's screen position plus the indicator's layout box: its own position carries Material's scale.
         val container = target.parent as? View ?: return
+        if (iosPill) {
+            // The held lens owns the pill while it runs; the pill's own spring then starts from where it left it.
+            if (GlassNavLens.drivePill(out)) {
+                edgeL = GlassNavLens.pillLeft
+                velL = 0f
+                lastMs = SystemClock.uptimeMillis()
+            } else {
+                collectIosPill(container, out)
+            }
+            // The bar's own glass re-tones the glass under the pill when it can, and this flat one is left out then.
+            if (out.size > 0) {
+                val r = out[out.size - 1]
+                GlassNavRow.pill(r.left, r.top, r.right, r.bottom)
+                if (GlassNavRow.drawsPill) out.clear()
+            }
+            return
+        }
         container.getLocationOnScreen(at)
         var w = target.width
         var h = target.height

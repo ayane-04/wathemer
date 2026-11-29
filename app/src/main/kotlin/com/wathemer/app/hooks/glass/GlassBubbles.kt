@@ -162,10 +162,11 @@ internal fun installBubbleGlass(app: Application) {
                             cur.flag = f
                         }
                     },
-                    listDraws = { bubbleBackgroundActive() },
+                    listDraws = { row -> bubbleBackgroundActive() && row.parent === convListRef?.get() },
                     flag = flag,
                     flatRadiusPx = if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP * density else 0f,
                     maskFor = if (shaped) ::bubbleMaskFor else null,
+                    ios = if (IOS_STYLE) ::iosGlassFor else null,
                 )
                 logOnce("bubble glass applied (position=$position${if (shaped) ", shaped" else ""})")
             }
@@ -233,6 +234,7 @@ internal fun ensureBubbleBackground(list: AbsListView) {
     val density = list.resources.displayMetrics.density
     val bg = GlassBubbleBackground(list)
     bg.params = bubbleParams(density)
+    bg.params.ios = iosGlassFor(list)
     bg.tint = { bubbleTintColor }
     // The list is its own backdrop host; convFooterRef can be null and depends on discovery order.
     bg.backdrop = { bubbleBackdrop(list) }
@@ -364,7 +366,7 @@ internal fun ensureRowHook() {
                         lockPillW = v.width
                         lockPillH = v.height
                     }
-                    if (v.parent === convListRef?.get()) currentRow = v
+                    if (v.parent === convListRef?.get() || isLoneMessageRow(v)) currentRow = v
                     if (currentRow == null) return
                     // Each nested draw gets its own flag, so a fill is attributed to the view that drew it, not an ancestor.
                     if (msgSelDepth < msgSelDrewStack.size) {
@@ -388,7 +390,7 @@ internal fun ensureRowHook() {
                             }
                         latchMsgSelection(v, row, drew)
                     }
-                    if (v.parent === convListRef?.get()) currentRow = null
+                    if (v.parent === convListRef?.get() || isLoneMessageRow(v)) currentRow = null
                     if (v.parent === lockHostRef?.get()) lockPillDrawing = false
                 }
             },
@@ -403,13 +405,13 @@ internal fun ensureRowHook() {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val v = param.thisObject as? View ?: return
-                    if (v.parent !== convListRef?.get()) return
+                    if (v.parent !== convListRef?.get() && !isLoneMessageRow(v)) return
                     currentRow = v
                 }
 
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val v = param.thisObject as? View ?: return
-                    if (v.parent !== convListRef?.get()) return
+                    if (v.parent !== convListRef?.get() && !isLoneMessageRow(v)) return
                     currentRow = null
                 }
             },
@@ -418,6 +420,39 @@ internal fun ensureRowHook() {
     }.onFailure { XposedBridge.log("[$TAG] row hook (updateDisplayListIfDirty) failed: $it") }
 
     installMessageSelectionShape()
+}
+
+/** A message row outside a chat, Message info's or a Starred or Kept one; a row to these hooks so its bubble glass can find its place. */
+private fun isLoneMessageRow(v: View): Boolean =
+    v.parent != null && (v.parent === messageInfoCenterRef?.get() || isMessageListRow(v))
+
+/** Starred's and Kept's lists, whose rows are messages outside a chat; a few weak slots, compared on every draw. */
+private val messageListRefs = arrayOfNulls<WeakReference<View>>(3)
+
+private var messageListNext = 0
+
+private val messageListWatchTag = tagKey("wathemer-message-list-watch")
+
+private fun isMessageListRow(v: View): Boolean {
+    val p = v.parent ?: return false
+    for (r in messageListRefs) if (r != null && r.get() === p) return true
+    return false
+}
+
+/** Starred's or Kept's list: its rows place their own bubble glass as a chat's would, and every scroll re-records them. */
+internal fun registerMessageList(list: ViewGroup) {
+    ensureRowHook()
+    if (messageListRefs.none { it?.get() === list }) {
+        messageListRefs[messageListNext] = WeakReference(list)
+        messageListNext = (messageListNext + 1) % messageListRefs.size
+        XposedBridge.log("[$TAG] message list rows take their own bubble glass (${list.javaClass.simpleName})")
+    }
+    if (list.getTag(messageListWatchTag) == null) {
+        list.setTag(messageListWatchTag, true)
+        ListRowsMoveWatch(list).arm()
+    }
+    // Rows recorded before this have no place, so each records once more.
+    for (i in 0 until list.childCount) list.getChildAt(i)?.invalidate()
 }
 
 /** Reset per record and latched at its end, so it describes this record only. */

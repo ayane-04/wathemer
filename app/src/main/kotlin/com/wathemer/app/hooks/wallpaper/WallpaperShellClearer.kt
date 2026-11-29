@@ -76,6 +76,16 @@ object WallpaperShellClearer {
         )
         val ids = waIds + frameworkIds
 
+        // The send-location root is the accent colour; the cleared toolbar row would show it.
+        if (activity.javaClass.name.startsWith("com.whatsapp.location.ui.LocationPicker")) {
+            val mainId = res.waId("main", pkg)
+            val root = if (mainId != 0) decor.findViewById<View>(mainId) else null
+            if (root != null && root.background != null) {
+                root.setBackgroundColor(0)
+                XposedBridge.log("$TAG: send location root cleared")
+            }
+        }
+
         // Two counts: one id can match several views, so a single N of M count can exceed its denominator.
         var clearedViews = 0
         var matchedIds = 0

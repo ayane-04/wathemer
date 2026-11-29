@@ -20,6 +20,7 @@ import android.widget.AbsListView
 import android.widget.FrameLayout
 import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
+import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.dispatch.ForegroundKillDispatcher
 import de.robv.android.xposed.XC_MethodHook
@@ -45,6 +46,8 @@ private fun rowSelectionPane(v: View, source: ColorDrawable): Drawable {
         rimWidth = v.dp(1f),
         sharp = { selectionBackdrop(v) },
         placement = { selectionPlacement(v) },
+        record = { wallpaperRecordOf(v) },
+        ios = { iosGlassFor(v) },
     )
 }
 
@@ -92,7 +95,7 @@ private const val MSG_SELECT_ALPHA = 62
 
 private const val MSG_SELECT_RIM_ALPHA = 70
 
-/** Half the lock pill's width; the pane clamps anyway. */
+/** About half the lock pill's width. */
 private const val LOCK_PILL_RADIUS_DP = 29f
 
 private const val MSG_SELECT_INSET_X_DP = 8f
@@ -206,6 +209,9 @@ private val msgSelOwnerTag = tagKey("wathemer-msg-owner-ref")
 
 private var convMsgSelectPaneRef: WeakReference<GlassBubblePane>? = null
 
+/** On the list host: its own selection pane, so a returning chat finds it instead of building a second beside it. */
+private val msgSelPaneTag = tagKey("wathemer-msg-select-pane")
+
 private val msgSelectAt = IntArray(2)
 
 /** True once the selection pane is in the tree, i.e. once it is the one painting the panel. */
@@ -214,8 +220,11 @@ private fun msgSelectPaneActive(): Boolean =
 
 /** Inserted at 0, beneath the list whose own background carries the bubbles, so the panel lands under them. */
 internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
-    val existing = convMsgSelectPaneRef?.get()
-    if (existing != null && existing.parent === listHost) return
+    val existing = listHost.getTag(msgSelPaneTag) as? GlassBubblePane
+    if (existing != null && existing.parent === listHost) {
+        convMsgSelectPaneRef = WeakReference(existing)
+        return
+    }
     if (listHost !is FrameLayout) {
         logOnce("message selection pane skipped: ${listHost.javaClass.simpleName} does not stack")
         return
@@ -231,6 +240,7 @@ internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
         maxDisplacePx = d * DISPLACE_DP
         fresnelStrength = 0.5f
         tintColor = glassTintColor
+        ios = iosGlassFor(listHost)
     }
     pane.tint = { glassTintColor }
     // Same wallpaper, mapping and dirty flag as the bubbles: one material that cannot drift.
@@ -248,6 +258,7 @@ internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
             FrameLayout.LayoutParams.MATCH_PARENT,
         ),
     )
+    listHost.setTag(msgSelPaneTag, pane)
     convMsgSelectPaneRef = WeakReference(pane)
     // Rows already on screen reshaped their own fill; re-record so they stop and latch their tag.
     for (i in 0 until list.childCount) list.getChildAt(i)?.invalidate()
@@ -338,7 +349,8 @@ private fun dropsLockFill(p: XC_MethodHook.MethodHookParam): Boolean {
     return w >= lockPillW * 0.8f && h >= lockPillH * 0.8f
 }
 
-private var lockPaneRef: WeakReference<GlassBubblePane>? = null
+/** On the lock host: its own pane, so a returning chat finds it instead of building a second beside it. */
+private val lockPaneTag = tagKey("wathemer-lock-pane")
 
 internal var lockHostRef: WeakReference<ViewGroup>? = null
 
@@ -351,7 +363,7 @@ internal var lockPillW = 0
 
 internal var lockPillH = 0
 
-/** The full-screen container is the host, never a frost target; the pill is resolved per frame, not captured. */
+/** The full-screen container is the host, never a frost target; the pill is followed each frame over the chat's live list. */
 internal fun ensureLockPane(container: View) {
     // The stub carries the same id and attaches first; the inflated container follows and is the host.
     if (container is ViewStub) return
@@ -359,52 +371,45 @@ internal fun ensureLockPane(container: View) {
         logOnce("lock pane skipped: ${container.javaClass.simpleName} does not stack")
         return
     }
-    val existing = lockPaneRef?.get()
-    if (existing != null && existing.parent === host) return
-    val d = host.resources.displayMetrics.density
-    val pane = GlassBubblePane(host.context)
-    pane.params = GlassParams(d).apply {
-        blurRadius = d * BLUR_DP
-        cornerRadius = d * LOCK_PILL_RADIUS_DP
-        refractionEnabled = true
-        bevelFraction = BEVEL_FRACTION
-        depthRatio = DEPTH_RATIO
-        maxDisplacePx = d * DISPLACE_DP
-        fresnelStrength = 0.5f
-        tintColor = glassTintColor
+    val existing = host.getTag(lockPaneTag) as? TrackingPane
+    if (existing != null && existing.pane.parent === host) {
+        lockHostRef = WeakReference(host)
+        return
     }
-    pane.tint = { glassTintColor }
-    pane.backdrop = { bubbleBackdrop(pane) }
-    pane.placement = { bubblePlacement(pane) }
-    pane.dim = { 0f }
-    pane.rimColor = glassTint(BUBBLE_RIM_ALPHA)
-    pane.rimWidth = d
-    pane.collect = { out -> collectLockRect(host, out) }
-    pane.onGeometryChanged = { markWallpaperGeometryDirty() }
-    host.addView(
-        pane, 0,
-        FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        ),
+    val d = host.resources.displayMetrics.density
+    val tracker = TrackingPane(
+        host, null, "lock pill",
+        configure = {
+            downsample = DOWNSAMPLE
+            blurRadius = d * BLUR_DP
+            refractionEnabled = true
+            bevelFraction = BEVEL_FRACTION
+            depthRatio = DEPTH_RATIO
+            maxDisplacePx = d * DISPLACE_DP
+            fresnelStrength = 0.5f
+            tintColor = glassTintColor
+            ios = iosGlassFor(host)
+        },
+        rect = { out -> lockPillRect(host, out) },
+        // The chat's list host, a sibling of this container: the messages behind the pill.
+        backdrop = { (host.parent as? ViewGroup)?.let { convListHost(it) } },
+        radius = { d * LOCK_PILL_RADIUS_DP },
     )
-    lockPaneRef = WeakReference(pane)
+    host.setTag(lockPaneTag, tracker)
     lockHostRef = WeakReference(host)
-    XposedBridge.log("[$TAG] lock pill pane inserted behind voice_note_lock_container")
 }
 
-/** The lock pill's rect in screen pixels, or nothing while no recording is in progress. */
-private fun collectLockRect(host: FrameLayout, out: RectList) {
+/** The lock pill's rect in screen pixels; false while no recording is in progress. */
+private fun lockPillRect(host: FrameLayout, out: RectF): Boolean {
     for (i in 0 until host.childCount) {
         val c = host.getChildAt(i) ?: continue
-        if (c is GlassBubblePane) continue
+        if (c is GlassView) continue
         if (!c.isShown || c.width <= 0 || c.height <= 0) continue
         c.getLocationOnScreen(lockAt)
-        out.add(
-            lockAt[0].toFloat(), lockAt[1].toFloat(),
-            (lockAt[0] + c.width).toFloat(), (lockAt[1] + c.height).toFloat(),
-        )
+        out.set(lockAt[0].toFloat(), lockAt[1].toFloat(), (lockAt[0] + c.width).toFloat(), (lockAt[1] + c.height).toFloat())
+        return true
     }
+    return false
 }
 
 // ══ Selected rows and the background interceptor ════════════════════════════════════════

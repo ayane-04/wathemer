@@ -5,10 +5,12 @@ package com.wathemer.app.hooks.glass
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
@@ -28,6 +30,7 @@ import android.widget.TextView
 import com.wathemer.app.glass.BackdropCapture
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
+import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.glass.WallpaperLook
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ModulePrefs
@@ -72,6 +75,115 @@ internal var ROW_OPTICS = GlassDefaults.ROW_OPTICS
 
 /** The tab pages' cards run on under the floating nav, whose glass then shows the list beneath. */
 internal var IMMERSIVE_NAV = GlassDefaults.IMMERSIVE_NAV
+
+/** iOS style Liquid Glass: the surfaces it has reached take Apple's material instead of ours. */
+internal var IOS_STYLE = GlassDefaults.IOS_STYLE
+
+/** WhatsApp's own light or dark, as the view's configuration carries it. */
+internal fun isNight(v: View): Boolean =
+    (v.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+/** iOS style's material for a pane other than the tab bar, in WhatsApp's own light or dark; null with the switch off. */
+internal fun iosGlassFor(v: View): IosRecipe? = when {
+    !IOS_STYLE -> null
+    isNight(v) -> IosRecipe.BUTTON_DARK
+    else -> IosRecipe.TAB_BAR_LIGHT
+}
+
+/** Every round glass button iOS style draws is this size, Apple's 44 points. */
+internal const val IOS_BUTTON_DP = 44f
+
+/** Where [v]'s glyph sits in [host]: an image's drawable as its matrix places it, else the view's middle; false when it cannot be placed. */
+internal fun glyphCentre(host: ViewGroup, v: View, out: PointF): Boolean {
+    val img = glyphImage(v, 0) ?: v
+    val r = Rect(0, 0, img.width, img.height)
+    if (!host.offsetDescendantRect(img, r)) {
+        // A contextual action bar is not under the host; screen coordinates work whatever the hierarchy.
+        val a = IntArray(2)
+        val h = IntArray(2)
+        if (!img.isAttachedToWindow || !host.isAttachedToWindow) return false
+        img.getLocationOnScreen(a)
+        host.getLocationOnScreen(h)
+        r.offsetTo(a[0] - h[0], a[1] - h[1])
+    }
+    out.set(r.exactCenterX(), r.exactCenterY())
+    val iv = img as? ImageView ?: return true
+    val bounds = iv.drawable?.bounds ?: return true
+    if (bounds.isEmpty) return true
+    val b = RectF(bounds)
+    iv.imageMatrix.mapRect(b)
+    out.set(r.left + iv.paddingLeft + b.centerX(), r.top + iv.paddingTop + b.centerY())
+    return true
+}
+
+/** The image a button draws its glyph with: itself, or the first shown one a few levels inside it. */
+private fun glyphImage(v: View, depth: Int): ImageView? {
+    if (v is ImageView) return v
+    if (v !is ViewGroup || depth >= 3) return null
+    for (i in 0 until v.childCount) {
+        val c = v.getChildAt(i) ?: continue
+        if (!c.isShown || c.width <= 0 || c.height <= 0) continue
+        glyphImage(c, depth + 1)?.let { return it }
+    }
+    return null
+}
+
+/** Where [v]'s glyphs sit in [host] as one box: every shown image's drawable as its matrix places it, else the padded box; false when it cannot be placed. */
+internal fun glyphBox(host: ViewGroup, v: View, out: RectF): Boolean {
+    out.setEmpty()
+    if (unionGlyphs(host, v, 0, out)) return true
+    if (!boxIn(host, v, out)) return false
+    out.set(out.left + v.paddingLeft, out.top + v.paddingTop, out.right - v.paddingRight, out.bottom - v.paddingBottom)
+    return out.width() > 0f && out.height() > 0f
+}
+
+private fun unionGlyphs(host: ViewGroup, v: View, depth: Int, out: RectF): Boolean {
+    if (v is ImageView) {
+        val b = v.drawable?.bounds ?: return false
+        if (b.isEmpty) return false
+        val g = RectF(b)
+        v.imageMatrix.mapRect(g)
+        val at = RectF()
+        if (!boxIn(host, v, at)) return false
+        g.offset(at.left + v.paddingLeft, at.top + v.paddingTop)
+        if (out.isEmpty) out.set(g) else out.union(g)
+        return true
+    }
+    if (v !is ViewGroup || depth >= 3) return false
+    var any = false
+    for (i in 0 until v.childCount) {
+        val c = v.getChildAt(i) ?: continue
+        if (!c.isShown || c.width <= 0 || c.height <= 0) continue
+        if (unionGlyphs(host, c, depth + 1, out)) any = true
+    }
+    return any
+}
+
+/** [v]'s box in [host]'s coordinates, through the tree or, for a view under another parent, the screen. */
+private fun boxIn(host: ViewGroup, v: View, out: RectF): Boolean {
+    val r = Rect(0, 0, v.width, v.height)
+    if (!host.offsetDescendantRect(v, r)) {
+        if (!v.isAttachedToWindow || !host.isAttachedToWindow) return false
+        val a = IntArray(2)
+        val h = IntArray(2)
+        v.getLocationOnScreen(a)
+        host.getLocationOnScreen(h)
+        r.offsetTo(a[0] - h[0], a[1] - h[1])
+    }
+    out.set(r)
+    return true
+}
+
+/** Widens each of [icons] to at least [cellPx] and evens an image's side padding, so the glyphs fall on equal spacing; the menu zeroes margins on every measure. */
+internal fun evenIconCells(icons: List<View>, cellPx: Int) {
+    for (v in icons) {
+        if (v is ImageView && v.paddingLeft != v.paddingRight) {
+            val p = (v.paddingLeft + v.paddingRight) / 2
+            v.setPadding(p, v.paddingTop, p, v.paddingBottom)
+        }
+        if (v.minimumWidth < cellPx) v.minimumWidth = cellPx
+    }
+}
 
 /** The glow threshold as a fraction of the brightest value the dim and the gamma leave, so bright wallpaper detail can always reach it. */
 internal const val BLOOM_THRESHOLD_FRACTION = 0.5f
@@ -194,6 +306,7 @@ internal fun loadGlassPrefs(): Boolean {
         SMALL_OPTICS = p.getBoolean(k.KEY_GLASS_SMALL_OPTICS, GlassDefaults.SMALL_OPTICS)
         ROW_OPTICS = p.getBoolean(k.KEY_GLASS_ROW_OPTICS, GlassDefaults.ROW_OPTICS)
         IMMERSIVE_NAV = p.getBoolean(k.KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
+        IOS_STYLE = p.getBoolean(k.KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
         GlassPopupMorph.enabled = p.getBoolean(k.KEY_GLASS_POPUP_MORPH, GlassDefaults.POPUP_MORPH)
         GlassParams.defaultDetail = p.getInt(k.KEY_GLASS_EDGE_CLARITY, GlassDefaults.EDGE_CLARITY).coerceIn(0, 100) / 100f
         BackdropCapture.liveRim = p.getBoolean(k.KEY_GLASS_LIVE_CLARITY, GlassDefaults.LIVE_CLARITY)
@@ -543,7 +656,7 @@ internal fun navLabels(): List<CharSequence> = runCatching {
     found
 }.getOrDefault(emptyList())
 
-/** The pager page [v] sits on, as its index: the page's left edge over the pager's width, since pages are laid out side by side. */
+/** The pager page [v] sits on, as its index: the current page plus how many widths the page sits from the pager's scroll. */
 internal fun pageIndexOf(v: View): Int = runCatching {
     var child: View = v
     var parent = child.parent as? View
@@ -551,7 +664,9 @@ internal fun pageIndexOf(v: View): Int = runCatching {
     while (parent != null && hops < 16) {
         if (isPager(parent)) {
             if (parent.width <= 0) return@runCatching -1
-            return@runCatching Math.round(child.left.toFloat() / parent.width)
+            // ViewPager places pages from the page it first showed, so a left edge alone counts from there, not from page 0.
+            val current = currentItemOf(parent) ?: return@runCatching Math.round(child.left.toFloat() / parent.width)
+            return@runCatching current + Math.round((child.left - parent.scrollX).toFloat() / parent.width)
         }
         child = parent
         parent = child.parent as? View
@@ -559,6 +674,26 @@ internal fun pageIndexOf(v: View): Int = runCatching {
     }
     -1
 }.getOrDefault(-1)
+
+private val currentItemMethods = HashMap<Class<*>, java.lang.reflect.Method?>()
+
+/** The pager's current page, by its public getCurrentItem; null when the pager has none. */
+private fun currentItemOf(pager: View): Int? {
+    val m = currentItemMethods.getOrPut(pager.javaClass) {
+        runCatching { pager.javaClass.getMethod("getCurrentItem") }.getOrNull()
+    } ?: return null
+    return m.invoke(pager) as? Int
+}
+
+/** The home screen's own header, a direct child of its content frame; a view of that id inside a page is never it. */
+internal fun homeHeaderOf(content: ViewGroup): View? {
+    if (homeHeaderId == 0) return null
+    for (i in 0 until content.childCount) {
+        val c = content.getChildAt(i) ?: continue
+        if (c.id == homeHeaderId) return c
+    }
+    return null
+}
 
 /** By class hierarchy name, never `is`: WhatsApp's pager is androidx's ViewPager from another classloader. */
 private fun isPager(v: View): Boolean {

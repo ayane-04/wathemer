@@ -5,8 +5,9 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
+import kotlin.math.sqrt
 
-/** Five programs from shared fragments: the panes split refraction and light around their blur, a bubble's blur is baked into its bitmap so it runs both in one pass, a rim program gives a pane its sharp edge, and a cap program serves the flat stamps. */
+/** Five programs from shared fragments: the panes split refraction and light around their blur, a bubble's blur is baked into its bitmap so it runs both in one pass, a rim program gives a pane its sharp edge, and a cap program serves the flat stamps; iOS style adds six of its own. */
 object GlassShader {
 
     private const val TAG = "WaThemer.Shader"
@@ -571,12 +572,495 @@ object GlassShader {
         }
     """.trimIndent()
 
+    /** iOS style's transmission: the capture arrives blurred, is bent inward along the normal and toned under a fill (adaptive_liquid_glass, MIT). */
+    val IOS_AGSL: String = """
+        uniform shader content;
+        uniform float2 size;
+        uniform float radius;
+        uniform float lensBand;
+        uniform float lensDecay;
+        uniform float lensStrength;
+        uniform float lensSizeRef;
+        uniform float wideSigma;
+        uniform float wideMixEdge;
+        uniform float wideMixCentre;
+        uniform float wideSizeRef;
+        uniform float wideSizeDrop;
+        uniform float saturation;
+        uniform float4 toneA;
+        uniform float4 toneB;
+        uniform float tone8;
+        uniform float3 fillColor;
+        uniform float fillOpacity;
+        uniform float dimAmt;
+        uniform float ambientLift;
+
+        float sdPane(float2 p) {
+            float2 hs = size * 0.5;
+            float r = min(radius, min(hs.x, hs.y));
+            float2 q = abs(p - hs) - hs + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        float3 tap(float2 p) {
+            return float3(content.eval(clamp(p, float2(0.5), size - 0.5)).rgb);
+        }
+
+        float3 toneLut(float3 c) {
+            float3 c8 = c * 8.0;
+            return float3(toneA.x)
+                + (toneA.y - toneA.x) * clamp(c8, 0.0, 1.0)
+                + (toneA.z - toneA.y) * clamp(c8 - 1.0, 0.0, 1.0)
+                + (toneA.w - toneA.z) * clamp(c8 - 2.0, 0.0, 1.0)
+                + (toneB.x - toneA.w) * clamp(c8 - 3.0, 0.0, 1.0)
+                + (toneB.y - toneB.x) * clamp(c8 - 4.0, 0.0, 1.0)
+                + (toneB.z - toneB.y) * clamp(c8 - 5.0, 0.0, 1.0)
+                + (toneB.w - toneB.z) * clamp(c8 - 6.0, 0.0, 1.0)
+                + (tone8 - toneB.w) * clamp(c8 - 7.0, 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            float d = sdPane(p);
+            float2 g = float2(sdPane(p + float2(1.0, 0.0)) - sdPane(p - float2(1.0, 0.0)),
+                              sdPane(p + float2(0.0, 1.0)) - sdPane(p - float2(0.0, 1.0))) + float2(1e-6);
+            float2 nrm = g / length(g);
+            float halfMin = 0.5 * min(size.x, size.y);
+            float depth = -d;
+            // The lens: exponential with depth, cut to 0 at the band, so the rim shows a compressed copy of the inside.
+            float band = max(lensBand, 1.0);
+            float decay = max(lensDecay, 0.001);
+            float sc = lensSizeRef > 0.0 ? min(1.0, halfMin / lensSizeRef) : 1.0;
+            float cut = exp(-band / decay);
+            float ls = max(decay * sc, 0.001);
+            float v = max(exp(-max(depth, 0.0) / ls) - cut, 0.0) / max(1.0 - cut, 0.000001);
+            float lensAmt = lensStrength * band * sc * v;
+            float2 sp = p + nrm * lensAmt;
+            float3 base = tap(sp);
+            float3 col = base;
+            // The wide tail of the frost, 16 taps on two rings, weighted by the depth of the point the lens samples.
+            float hmw = max(halfMin, 1.0);
+            float wideW = wideMixEdge + (wideMixCentre - wideMixEdge) * (depth - lensAmt) / hmw;
+            if (wideSizeRef > 0.0) wideW -= wideSizeDrop * max(0.0, 1.0 - hmw / wideSizeRef);
+            wideW = wideSigma > 0.0 ? clamp(wideW, 0.0, 1.0) : 0.0;
+            if (wideW > 0.0) {
+                float3 ring1 = float3(0.0);
+                for (int i = 0; i < 6; i++) {
+                    float a = float(i) * 1.0471976;
+                    ring1 += tap(sp + (wideSigma * 1.0823922) * float2(cos(a), sin(a)));
+                }
+                float3 ring2 = float3(0.0);
+                for (int i = 0; i < 10; i++) {
+                    float a = 0.31415927 + float(i) * 0.62831853;
+                    ring2 += tap(sp + (wideSigma * 2.6131259) * float2(cos(a), sin(a)));
+                }
+                col = mix(col, ring1 * (0.8535534 / 6.0) + ring2 * (0.1464466 / 10.0), wideW);
+            }
+            float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = mix(float3(luma), col, saturation);
+            col = toneLut(col);
+            float preFill = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = mix(col, fillColor, fillOpacity);
+            col *= (1.0 - dimAmt);
+            // The whole glass lightens with the average brightness behind it, less where the glass is already light.
+            if (ambientLift != 0.0) {
+                float al = 0.0;
+                for (int i = 0; i < 3; i++) {
+                    for (int j = 0; j < 3; j++) {
+                        al += dot(tap(size * (float2(float(i), float(j)) + 0.5) / 3.0), float3(0.2126, 0.7152, 0.0722));
+                    }
+                }
+                col += ambientLift * max(al / 9.0 - 0.2, 0.0) * (1.0 - 0.6 * preFill);
+            }
+            return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
+        }
+    """.trimIndent()
+
+    /** iOS style's rim: a hairline mixed toward white, drawn at full resolution like the light pass. */
+    val IOS_RIM_AGSL: String = """
+        uniform float2 size;
+        uniform float radius;
+        uniform float rimMix;
+        uniform float rimWidth;
+        uniform float rimCut;
+
+        half4 main(float2 p) {
+            float2 hs = size * 0.5;
+            float r = min(radius, min(hs.x, hs.y));
+            float2 q = abs(p - hs) - hs + r;
+            float depth = -(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r);
+            float ra = rimMix * clamp(1.0 - depth / max(rimWidth, 0.001), 0.0, 1.0)
+                * (1.0 - smoothstep(rimCut - 0.5, rimCut + 0.5, depth));
+            return half4(half(ra));
+        }
+    """.trimIndent()
+
+    /** iOS style's held tab lens: the bar and the page just past it, bent outward at the rim and opaque inside (adaptive_liquid_glass, MIT). */
+    val IOS_LENS_AGSL: String = """
+        uniform shader content;
+        uniform float2 size;
+        uniform float4 lens;
+        uniform float2 bandY;
+        uniform float4 prof;
+        uniform float decayPx;
+        uniform float2 dispv;
+        uniform float2 post;
+        uniform float4 toneA;
+        uniform float4 toneB;
+        uniform float tone8;
+        uniform float dimAmt;
+        uniform float4 rimp;
+        uniform float vert;
+
+        float field(float2 p) {
+            float2 h = lens.zw;
+            float r = min(h.x, h.y);
+            float2 q = abs(p - lens.xy) - (h - float2(r));
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        float2 inBand(float2 p) {
+            return float2(p.x, clamp(p.y, bandY.x, bandY.y));
+        }
+
+        float3 tap(float2 p) {
+            return float3(content.eval(clamp(p, float2(0.5), size - 0.5)).rgb);
+        }
+
+        float3 toneLut(float3 c) {
+            float3 c8 = c * 8.0;
+            return float3(toneA.x)
+                + (toneA.y - toneA.x) * clamp(c8, 0.0, 1.0)
+                + (toneA.z - toneA.y) * clamp(c8 - 1.0, 0.0, 1.0)
+                + (toneA.w - toneA.z) * clamp(c8 - 2.0, 0.0, 1.0)
+                + (toneB.x - toneA.w) * clamp(c8 - 3.0, 0.0, 1.0)
+                + (toneB.y - toneB.x) * clamp(c8 - 4.0, 0.0, 1.0)
+                + (toneB.z - toneB.y) * clamp(c8 - 5.0, 0.0, 1.0)
+                + (toneB.w - toneB.z) * clamp(c8 - 6.0, 0.0, 1.0)
+                + (tone8 - toneB.w) * clamp(c8 - 7.0, 0.0, 1.0);
+        }
+
+        half4 main(float2 px) {
+            float d = field(px);
+            float inside = 1.0 - smoothstep(-0.75, 0.75, d);
+            if (inside <= 0.0) {
+                return half4(0.0);
+            }
+            float fxp = field(px + float2(1.0, 0.0));
+            float fxm = field(px - float2(1.0, 0.0));
+            float fyp = field(px + float2(0.0, 1.0));
+            float fym = field(px - float2(0.0, 1.0));
+            float2 grad = float2(fxp - fxm, fyp - fym) + float2(1e-6);
+            float gradLen = length(grad);
+            float2 nrmO = grad / gradLen;
+            // The inscribed ellipse's normal bends: the bands are thickest mid-lens and thin to nothing at the ends.
+            float2 hr = max(lens.zw, float2(1.0));
+            float2 ne = (px - lens.xy) / (hr * hr);
+            float2 nrm = normalize(ne / max(length(ne), 1e-6));
+
+            float depth = -d;
+            float band = max(prof.x, 1.0);
+            float cut = exp(-band / decayPx);
+            float ex = exp(-max(depth, 0.0) / decayPx);
+            float v = max(ex - cut, 0.0) / max(1.0 - cut, 1e-6);
+            float lensK = prof.y * band;
+            float lensAmt = lensK * v;
+            float dLens = v > 0.0 ? -lensK * ex / decayPx / max(1.0 - cut, 1e-6) : 0.0;
+            float le = prof.z * exp(-max(depth, 0.0) / max(prof.w, 1e-3));
+            lensAmt -= le;
+            dLens += le / max(prof.w, 1e-3);
+            float wv = 1.0 - vert * smoothstep(0.0, 0.7, abs(nrm.x));
+            lensAmt *= wv;
+            dLens *= wv;
+            float2 sp = px + nrm * lensAmt;
+            float outBand = sp.y;
+            sp = inBand(sp);
+            outBand = clamp(abs(outBand - sp.y) * 0.5, 0.0, 1.0);
+
+            float3 base = tap(sp);
+            float3 col = base;
+            // The light blur after the bend, stretched by the compression so the squeezed band averages out.
+            if (post.x >= 0.25) {
+                float lap = fxp + fxm + fyp + fym - 4.0 * d;
+                float kappa = lap / max(0.5 * gradLen, 1e-3);
+                float ja = clamp(1.0 - dLens, -4.0, 4.0) * post.x;
+                float jb = clamp(1.0 + lensAmt * kappa, -4.0, 4.0) * post.x;
+                float2 tng = float2(-nrm.y, nrm.x);
+                col = base * 0.44444445;
+                for (int i = 0; i < 3; i++) {
+                    float on = float(i - 1) * 1.7320508;
+                    float wn = i == 1 ? 0.6666667 : 0.1666667;
+                    for (int j = 0; j < 3; j++) {
+                        float ot = float(j - 1) * 1.7320508;
+                        float wt = j == 1 ? 0.6666667 : 0.1666667;
+                        float w = (i == 1 && j == 1) ? 0.0 : wn * wt;
+                        col += w * tap(sp + nrm * (ja * on) + tng * (jb * ot));
+                    }
+                }
+            }
+            float3 coreOff = col - base;
+            float2 disp = nrm * lensAmt * dispv.x + float2(-nrmO.y, nrmO.x) * lensAmt * dispv.y;
+            disp.y *= 1.0 - outBand * post.y;
+            col.r = mix(col.r, tap(inBand(sp + disp)).r + coreOff.r, v);
+            float3 sm = tap(inBand(sp - disp)) + coreOff;
+            col.b = mix(col.b, sm.b, v);
+
+            col = toneLut(col);
+            col *= (1.0 - dimAmt);
+            float ra = rimp.x * clamp(1.0 - depth / max(rimp.y, 1e-3), 0.0, 1.0)
+                * (1.0 - smoothstep(rimp.z - 0.5, rimp.z + 0.5, depth));
+            float sx = rimp.w * nrm.x;
+            col += (float3(1.0 + sx, 1.0, 1.0 - sx) - col) * ra;
+            return half4(half3(clamp(col, 0.0, 1.0) * inside), half(inside));
+        }
+    """.trimIndent()
+
+    /** iOS style's tabs inside the held lens: the tinted copy pulled in toward the round ends, split and softened there, clipped to the lens. */
+    val IOS_LENS_INK_AGSL: String = """
+        uniform shader content;
+        uniform float2 size;
+        uniform float4 lens;
+        uniform float4 prof;
+        uniform float rb0;
+        uniform float aa;
+
+        float field(float2 p) {
+            float2 h = lens.zw;
+            float r = min(h.x, h.y);
+            float2 q = abs(p - lens.xy) - (h - float2(r));
+            return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        float4 tex(float2 p) {
+            return float4(content.eval(clamp(p, float2(0.5), size - 0.5)));
+        }
+
+        half4 main(float2 px) {
+            float d = field(px);
+            float inside = 1.0 - smoothstep(-aa, aa, d);
+            if (inside <= 0.0) {
+                return half4(0.0);
+            }
+            float2 grad = float2(field(px + float2(0.5, 0.0)) - field(px - float2(0.5, 0.0)),
+                                 field(px + float2(0.0, 0.5)) - field(px - float2(0.0, 0.5)));
+            float2 nrm = grad / max(length(grad), 1e-6);
+            float depth = max(-d, 0.0);
+            float band = max(prof.y, 1.0);
+            float decay = max(prof.x, 1e-3);
+            float cut = exp(-band / decay);
+            float ex = exp(-depth / decay);
+            float v = max(ex - cut, 0.0) / max(1.0 - cut, 1e-6);
+            float lensAmt = prof.z * band * v;
+            float wx = smoothstep(0.0, 0.7, abs(nrm.x));
+            lensAmt *= wx;
+            float2 sp = px + nrm * lensAmt;
+            float2 disp = nrm * lensAmt * abs(prof.w);
+            float rb = rb0 * v * wx;
+            float2 tng = float2(-nrm.y, nrm.x);
+            float4 c = float4(0.0);
+            float wsum = 0.0;
+            for (int i = 0; i < 7; i++) {
+                float2 o = float2(0.0);
+                float w = 1.0;
+                if (i > 0) {
+                    float a = float(i - 1) * 1.0471976;
+                    o = (nrm * cos(a) + tng * sin(a)) * rb;
+                    w = 0.75;
+                }
+                if (i == 0 || rb >= 0.25) {
+                    float4 m = tex(sp + o);
+                    float4 a1 = tex(sp + o + disp);
+                    float4 b1 = tex(sp + o - disp);
+                    m.r = mix(m.r, a1.r, v);
+                    m.b = mix(m.b, b1.b, v);
+                    m.a = max(m.a, mix(m.a, max(a1.a, b1.a), v));
+                    c += m * w;
+                    wsum += w;
+                }
+            }
+            c /= wsum;
+            return half4(c * inside);
+        }
+    """.trimIndent()
+
+    /** iOS style's tab row over the bar's glass: the glow, the pill re-toning the glass, then the glyphs vibrant over it, none under the lens (adaptive_liquid_glass, MIT). */
+    val IOS_ROW_AGSL: String = """
+        uniform shader content;
+        uniform shader glyphs;
+        uniform float2 size;
+        uniform float4 pill;
+        uniform float pillAmt;
+        uniform float3 pillTone;
+        uniform float4 glow;
+        uniform float4 hole;
+        uniform float4 sel;
+        uniform float4 park;
+        uniform float4 parkLabel;
+        uniform float3 vibL;
+        uniform float2 vibT;
+        uniform float aa;
+
+        float capsule(float2 p, float4 r) {
+            float2 c = (r.xy + r.zw) * 0.5;
+            float2 h = max((r.zw - r.xy) * 0.5, float2(0.0));
+            float rad = min(h.x, h.y);
+            float2 q = abs(p - c) - (h - float2(rad));
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+        }
+
+        float lum(float3 c) {
+            return dot(c, float3(0.3, 0.59, 0.11));
+        }
+
+        half4 main(float2 p) {
+            float3 c = float3(content.eval(p).rgb);
+            if (glow.w > 0.0) {
+                float2 d = p - glow.xy;
+                float a = glow.w * exp(-dot(d, d) / max(2.0 * glow.z * glow.z, 1.0));
+                c = c + (float3(1.0) - c) * a;
+            }
+            if (pillAmt > 0.0) {
+                float cov = pillAmt * (1.0 - smoothstep(-aa, aa, capsule(p, pill)));
+                if (cov > 0.0) {
+                    float3 t = clamp(pillTone.x * pow(max(c, float3(0.0)), float3(pillTone.y)) + float3(pillTone.z), 0.0, 1.0);
+                    c = mix(c, t, cov);
+                }
+            }
+            half4 g = glyphs.eval(p);
+            float ga = float(g.a) * smoothstep(-aa, aa, capsule(p, hole));
+            if (ga > 0.0) {
+                float3 gc = float3(g.rgb) / max(float(g.a), 1e-4);
+                float inSel = step(sel.x, p.x) * step(p.x, sel.z) * step(sel.y, p.y) * step(p.y, sel.w);
+                // While a lens is up the selected tab takes the others' colours and their vibrancy.
+                if (inSel > 0.5 && park.w > 0.5) {
+                    gc = p.y < parkLabel.w ? park.rgb : parkLabel.rgb;
+                    inSel = 0.0;
+                }
+                float3 v;
+                if (inSel > 0.5) {
+                    v = clamp(gc + vibT.x * (c - float3(vibT.y)), 0.0, 1.0);
+                } else {
+                    float lb = lum(c);
+                    float l = lum(gc) + vibL.x * (lb - vibL.y);
+                    v = clamp(float3(l) + vibL.z * (c - float3(lb)), 0.0, 1.0);
+                }
+                c = mix(c, v, ga);
+            }
+            return half4(half3(clamp(c, 0.0, 1.0)), 1.0);
+        }
+    """.trimIndent()
+
+    /** iOS style on a stamp: the wallpaper copy bent inward and toned as the panes' program does, the hairline inside, coverage from its own shape (adaptive_liquid_glass, MIT). */
+    val IOS_STAMP_AGSL: String = """
+        uniform shader content;
+        uniform shader soft;
+        uniform shader field;
+        uniform float useField;
+        uniform float fieldRange;
+        uniform float2 size;
+        uniform float4 radii;
+        uniform float2 fadeTop;
+        uniform float deepMix;
+        uniform float copyDim;
+        uniform float lensBand;
+        uniform float lensDecay;
+        uniform float lensStrength;
+        uniform float lensSizeRef;
+        uniform float saturation;
+        uniform float4 toneA;
+        uniform float4 toneB;
+        uniform float tone8;
+        uniform float3 fillColor;
+        uniform float fillOpacity;
+        uniform float dimAmt;
+        uniform float ambient;
+        uniform float4 tint;
+        uniform float3 rim;
+
+        float sdStamp(float2 p) {
+            float2 hs = size * 0.5;
+            float2 c = p - hs;
+            float r = (c.x < 0.0) ? ((c.y < 0.0) ? radii.x : radii.w) : ((c.y < 0.0) ? radii.y : radii.z);
+            r = min(r, min(hs.x, hs.y));
+            float2 q = abs(c) - hs + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        float3 toneLut(float3 c) {
+            float3 c8 = c * 8.0;
+            return float3(toneA.x)
+                + (toneA.y - toneA.x) * clamp(c8, 0.0, 1.0)
+                + (toneA.z - toneA.y) * clamp(c8 - 1.0, 0.0, 1.0)
+                + (toneA.w - toneA.z) * clamp(c8 - 2.0, 0.0, 1.0)
+                + (toneB.x - toneA.w) * clamp(c8 - 3.0, 0.0, 1.0)
+                + (toneB.y - toneB.x) * clamp(c8 - 4.0, 0.0, 1.0)
+                + (toneB.z - toneB.y) * clamp(c8 - 5.0, 0.0, 1.0)
+                + (toneB.w - toneB.z) * clamp(c8 - 6.0, 0.0, 1.0)
+                + (tone8 - toneB.w) * clamp(c8 - 7.0, 0.0, 1.0);
+        }
+
+        // The two copies mixed to the recipe's frost for this size; the light one carries the dim already.
+        float3 copyAt(float2 p) {
+            float2 s = clamp(p, float2(0.5), size - 0.5);
+            if (deepMix <= 0.001) return float3(soft.eval(s).rgb);
+            float3 deep = float3(content.eval(s).rgb) * (1.0 - copyDim);
+            if (deepMix >= 0.999) return deep;
+            return mix(float3(soft.eval(s).rgb), deep, deepMix);
+        }
+
+        half4 main(float2 p) {
+            float cov;
+            float depth;
+            if (useField > 0.5) {
+                half4 f = field.eval(p);
+                cov = float(f.r);
+                depth = float(f.g) * fieldRange;
+            } else {
+                float d = sdStamp(p);
+                cov = clamp(0.5 - d, 0.0, 1.0);
+                depth = -d;
+            }
+            if (fadeTop.y > 0.0) cov *= clamp((p.y - fadeTop.x) / fadeTop.y, 0.0, 1.0);
+            if (cov <= 0.002) return half4(0.0);
+            float2 sp = p;
+            // The panes' lens: exponential with depth and cut to 0 at its band, so the rim shows a compressed copy of the inside.
+            float sc = lensSizeRef > 0.0 ? min(1.0, 0.5 * min(size.x, size.y) / lensSizeRef) : 1.0;
+            float band = max(lensBand, 1.0);
+            if (useField < 0.5 && lensStrength != 0.0 && depth < band * sc) {
+                float2 g = float2(sdStamp(p + float2(1.0, 0.0)) - sdStamp(p - float2(1.0, 0.0)),
+                                  sdStamp(p + float2(0.0, 1.0)) - sdStamp(p - float2(0.0, 1.0))) + float2(1e-6);
+                float decay = max(lensDecay, 0.001);
+                float cut = exp(-band / decay);
+                float v = max(exp(-max(depth, 0.0) / max(decay * sc, 0.001)) - cut, 0.0) / max(1.0 - cut, 0.000001);
+                sp = p + (g / length(g)) * (lensStrength * band * sc * v);
+            }
+            float3 col = copyAt(sp);
+            float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = mix(float3(luma), col, saturation);
+            col = toneLut(col);
+            float preFill = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = mix(col, fillColor, fillOpacity);
+            col *= (1.0 - dimAmt);
+            col += ambient * (1.0 - 0.6 * preFill);
+            col = clamp(mix(col, tint.rgb, tint.a), 0.0, 1.0);
+            // The hairline: the outer pixels mixed toward white, cut short of the ramp's end.
+            float ra = rim.x * clamp(1.0 - depth / max(rim.y, 0.001), 0.0, 1.0) * (1.0 - smoothstep(rim.z - 0.5, rim.z + 0.5, depth));
+            col += (float3(1.0) - col) * ra;
+            return half4(half3(col * cov), half(cov));
+        }
+    """.trimIndent()
+
     /** Latched once a program fails to compile, so the failure is not retried per surface. */
     private var refractFailed = false
     private var lightFailed = false
     private var bubbleFailed = false
     private var rimFailed = false
     private var capFailed = false
+    private var iosFailed = false
+    private var iosRimFailed = false
+    private var iosLensFailed = false
+    private var iosLensInkFailed = false
+    private var iosRowFailed = false
+    private var iosStampFailed = false
 
     /** The hook's ledger hears a compile failure; logcat alone is invisible from the module log. */
     var onCompileFailure: ((what: String, t: Throwable) -> Unit)? = null
@@ -639,6 +1123,60 @@ object GlassShader {
         if (capFailed) return null
         val rs = compile(CAP_AGSL, "cap")
         if (rs == null) capFailed = true
+        return rs
+    }
+
+    /** A fresh iOS transmission shader for one pane; null leaves the pane on Apple's frost without the bend. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosShader(): RuntimeShader? {
+        if (iosFailed) return null
+        val rs = compile(IOS_AGSL, "ios")
+        if (rs == null) iosFailed = true
+        return rs
+    }
+
+    /** A fresh iOS rim shader for one pane; null draws its hairline as a stroke instead. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosRimShader(): RuntimeShader? {
+        if (iosRimFailed) return null
+        val rs = compile(IOS_RIM_AGSL, "ios rim")
+        if (rs == null) iosRimFailed = true
+        return rs
+    }
+
+    /** A fresh held-lens glass shader; null draws the frost lens instead. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosLensShader(): RuntimeShader? {
+        if (iosLensFailed) return null
+        val rs = compile(IOS_LENS_AGSL, "ios lens")
+        if (rs == null) iosLensFailed = true
+        return rs
+    }
+
+    /** A fresh held-lens tab shader; null draws the frost lens instead. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosLensInkShader(): RuntimeShader? {
+        if (iosLensInkFailed) return null
+        val rs = compile(IOS_LENS_INK_AGSL, "ios lens ink")
+        if (rs == null) iosLensInkFailed = true
+        return rs
+    }
+
+    /** A fresh tab-row shader; null leaves WhatsApp's own row and the flat pill. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosRowShader(): RuntimeShader? {
+        if (iosRowFailed) return null
+        val rs = compile(IOS_ROW_AGSL, "ios row")
+        if (rs == null) iosRowFailed = true
+        return rs
+    }
+
+    /** A fresh iOS stamp shader for one painter; null leaves its stamps on the plain iOS frost. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newIosStampShader(): RuntimeShader? {
+        if (iosStampFailed) return null
+        val rs = compile(IOS_STAMP_AGSL, "ios stamp")
+        if (rs == null) iosStampFailed = true
         return rs
     }
 
@@ -744,6 +1282,167 @@ object GlassShader {
         rs.setFloatUniform("capCeil", ceil)
         rs.setFloatUniform("capKnee", ceil * CAP_KNEE_SHARE)
     }
+
+    /** The iOS transmission at the pass's divisor; dp lengths become pass pixels, [lensScale] thins the bend while a pane assembles, and [light] is the bar's held look. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosUniforms(
+        rs: RuntimeShader,
+        ios: IosRecipe,
+        density: Float,
+        w: Int,
+        h: Int,
+        radius: Float,
+        es: Float,
+        lensScale: Float,
+        light: Float,
+        /** False drops the wide tail, for a pane whose frost is held under the recipe's. */
+        tail: Boolean = true,
+    ) {
+        val px = density / es
+        rs.setFloatUniform("size", w / es, h / es)
+        rs.setFloatUniform("radius", radius / es)
+        rs.setFloatUniform("lensBand", ios.lensBand * px)
+        rs.setFloatUniform("lensDecay", ios.lensDecay * px)
+        rs.setFloatUniform("lensStrength", ios.lensStrength * lensScale)
+        rs.setFloatUniform("lensSizeRef", ios.lensSizeRef * px)
+        rs.setFloatUniform("wideSigma", if (tail) ios.wideSigma * px else 0f)
+        rs.setFloatUniform("wideMixEdge", ios.wideMixEdge)
+        rs.setFloatUniform("wideMixCentre", ios.wideMixCentre)
+        rs.setFloatUniform("wideSizeRef", ios.wideSizeRef * px)
+        rs.setFloatUniform("wideSizeDrop", ios.wideSizeDrop)
+        rs.setFloatUniform("saturation", ios.saturation)
+        val t = ios.toneAt(light, iosTone)
+        rs.setFloatUniform("toneA", t[0], t[1], t[2], t[3])
+        rs.setFloatUniform("toneB", t[4], t[5], t[6], t[7])
+        rs.setFloatUniform("tone8", t[8])
+        val c = ios.fillAt(light)
+        rs.setFloatUniform("fillColor", ((c shr 16) and 0xFF) / 255f, ((c shr 8) and 0xFF) / 255f, (c and 0xFF) / 255f)
+        rs.setFloatUniform("fillOpacity", ios.fillOpacityAt(minOf(w, h) * 0.5f / density, light))
+        rs.setFloatUniform("dimAmt", ios.dim)
+        rs.setFloatUniform("ambientLift", ios.ambientLift)
+    }
+
+    /** The iOS rim at full resolution; [alpha] follows the pane's materialize. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosRimUniforms(rs: RuntimeShader, ios: IosRecipe, density: Float, w: Int, h: Int, radius: Float, alpha: Float) {
+        rs.setFloatUniform("size", w.toFloat(), h.toFloat())
+        rs.setFloatUniform("radius", radius)
+        rs.setFloatUniform("rimMix", ios.rimMix * alpha)
+        rs.setFloatUniform("rimWidth", ios.rimMixWidth * density)
+        rs.setFloatUniform("rimCut", ios.rimMixCut * density)
+    }
+
+    /** A stamp's recipe in its own pixels; the painter pushes the per-stamp rest. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosStampRecipe(rs: RuntimeShader, ios: IosRecipe, density: Float) {
+        rs.setFloatUniform("lensBand", ios.lensBand * density)
+        rs.setFloatUniform("lensDecay", ios.lensDecay * density)
+        rs.setFloatUniform("lensStrength", ios.lensStrength)
+        rs.setFloatUniform("lensSizeRef", ios.lensSizeRef * density)
+        rs.setFloatUniform("saturation", ios.saturation)
+        val t = ios.tone
+        rs.setFloatUniform("toneA", t[0], t[1], t[2], t[3])
+        rs.setFloatUniform("toneB", t[4], t[5], t[6], t[7])
+        rs.setFloatUniform("tone8", t[8])
+        val c = ios.fillColor
+        rs.setFloatUniform("fillColor", red(c), green(c), blue(c))
+        rs.setFloatUniform("dimAmt", ios.dim)
+        rs.setFloatUniform("rim", ios.rimMix, ios.rimMixWidth * density, ios.rimMixCut * density)
+    }
+
+    /** The held lens in its window's pixels, centred there; [bend] scales every bend term and the rim so the lens grows into its optics, and the band clamp is off while the lens has no overhang. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosLensUniforms(
+        rs: RuntimeShader,
+        lens: IosLensRecipe,
+        density: Float,
+        winW: Int,
+        winH: Int,
+        halfW: Float,
+        halfH: Float,
+        bandTop: Float,
+        bandBottom: Float,
+        bend: Float,
+    ) {
+        val d = density
+        rs.setFloatUniform("size", winW.toFloat(), winH.toFloat())
+        rs.setFloatUniform("lens", winW / 2f, winH / 2f, halfW, halfH)
+        rs.setFloatUniform("bandY", bandTop, bandBottom)
+        rs.setFloatUniform("prof", lens.band * d, lens.strength * bend, lens.edge * d * bend, lens.edgeDecay * d)
+        rs.setFloatUniform("decayPx", lens.decay * d)
+        rs.setFloatUniform("dispv", lens.dispersion * bend, lens.dispersionTangent * bend)
+        // Only the share after the bend runs; the share before it is under a pixel at phone densities.
+        rs.setFloatUniform("post", lens.blurSigma * sqrt(lens.postBlurShare) * d, lens.bandSplitDrop)
+        val t = lens.tone
+        rs.setFloatUniform("toneA", t[0], t[1], t[2], t[3])
+        rs.setFloatUniform("toneB", t[4], t[5], t[6], t[7])
+        rs.setFloatUniform("tone8", t[8])
+        rs.setFloatUniform("dimAmt", lens.dim)
+        rs.setFloatUniform("rimp", lens.rimMix * bend, lens.rimWidth * d, lens.rimCut * d, lens.rimSide * bend)
+        rs.setFloatUniform("vert", lens.vertical)
+    }
+
+    /** The tabs' copy in the same window and lens; the lens size is all that moves. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosLensInkUniforms(rs: RuntimeShader, density: Float, winW: Int, winH: Int, halfW: Float, halfH: Float) {
+        val d = density
+        rs.setFloatUniform("size", winW.toFloat(), winH.toFloat())
+        rs.setFloatUniform("lens", winW / 2f, winH / 2f, halfW, halfH)
+        rs.setFloatUniform(
+            "prof",
+            IosLensRecipe.INK_DECAY * d,
+            IosLensRecipe.INK_BAND * d,
+            IosLensRecipe.INK_STRENGTH,
+            IosLensRecipe.INK_DISPERSION,
+        )
+        rs.setFloatUniform("rb0", IosLensRecipe.INK_RIM_BLUR * d)
+        rs.setFloatUniform("aa", INK_EDGE_DP * d)
+    }
+
+    /** The tab copy's anti-aliased edge, in points as the library's copy program measures it; the lens's is in pixels. */
+    private const val INK_EDGE_DP = 0.4f
+
+    /** The tab row in the pane's own pixels: the pill, the glow, the hole and the selected cell from [row], the vibrancy from [ios]. */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun applyIosRowUniforms(rs: RuntimeShader, ios: IosRecipe, row: IosRow, w: Int, h: Int, density: Float) {
+        rs.setFloatUniform("size", w.toFloat(), h.toFloat())
+        val p = row.pill
+        rs.setFloatUniform("pill", p.left, p.top, p.right, p.bottom)
+        rs.setFloatUniform("pillAmt", row.pillAmount.coerceIn(0f, 1f))
+        rs.setFloatUniform("pillTone", ios.pillScale, ios.pillGamma, ios.pillLift)
+        rs.setFloatUniform("glow", row.glowX, row.glowY, IosRow.GLOW_SIGMA_DP * density, row.glowOpacity.coerceIn(0f, 1f))
+        val o = row.hole
+        if (row.holeShown) {
+            rs.setFloatUniform("hole", o.left, o.top, o.right, o.bottom)
+        } else {
+            rs.setFloatUniform("hole", -FAR, -FAR, -FAR, -FAR)
+        }
+        val s = row.selected
+        rs.setFloatUniform("sel", s.left, s.top, s.right, s.bottom)
+        val ic = row.restIcon
+        val lc = row.restLabel
+        val parked = row.parked && ic != 0 && lc != 0
+        rs.setFloatUniform("park", red(ic), green(ic), blue(ic), if (parked) 1f else 0f)
+        rs.setFloatUniform("parkLabel", red(lc), green(lc), blue(lc), row.labelTop)
+        rs.setFloatUniform("vibL", ios.labelGain, ios.labelReference, ios.labelChroma)
+        rs.setFloatUniform("vibT", ios.tintGain, ios.tintReference)
+        rs.setFloatUniform("aa", ROW_EDGE_PX)
+    }
+
+    private fun red(c: Int): Float = ((c ushr 16) and 0xFF) / 255f
+
+    private fun green(c: Int): Float = ((c ushr 8) and 0xFF) / 255f
+
+    private fun blue(c: Int): Float = (c and 0xFF) / 255f
+
+    /** The pill's and the hole's anti-aliased edge, as the lens's. */
+    private const val ROW_EDGE_PX = 0.75f
+
+    /** A hole this far off the pane leaves every glyph in place. */
+    private const val FAR = 100_000f
+
+    /** The iOS bar's tone knots under the bar's light; main thread only, like every uniform push. */
+    private val iosTone = FloatArray(9)
 
     /** Push one surface's light uniforms; the gains arrive as parameters because writing them into params would rebuild the refraction chain per frame, and flatInteriorColor must read the same fresnelStrength. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)

@@ -2,14 +2,18 @@
 // Known limit: settings reads wallpaperPath directly, the hook uses WallpaperResolver, and the two can disagree.
 package com.wathemer.app.settings.preview
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
@@ -21,9 +25,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wathemer.app.hooks.wallpaper.BitmapDecoder
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
+import com.wathemer.app.settings.components.Palette
 import java.io.File
+
+/** The debug previews provide a decoded picture here, because the renderer's file decode returns null. */
+internal val LocalPreviewWallpaper = compositionLocalOf<Bitmap?> { null }
 
 /** Converts the hook's px blur to dp and scales it to preview size; skipping either correction misleads. */
 @Composable
@@ -49,10 +58,11 @@ fun ChatWallpaper(
     val path = snap?.wallpaperPath
         ?.takeIf { snap.wallpaperEnabled && it.isNotBlank() }
         ?.takeIf { runCatching { File(it).canRead() }.getOrDefault(false) }
+    val previewBitmap = LocalPreviewWallpaper.current
 
     // Decoded on this thread whenever the card is composed anew, a switch of preview kind included.
-    val bitmap = remember(path) {
-        path?.let { BitmapDecoder.decodeScaled(File(it), 600, 600) }
+    val bitmap = remember(path, previewBitmap) {
+        path?.let { previewBitmap ?: BitmapDecoder.decodeScaled(File(it), 600, 600) }
     }
 
     if (bitmap == null) {
@@ -75,6 +85,50 @@ fun ChatWallpaper(
         val dim = snap?.wallpaperDim ?: 0
         if (dim > 0) {
             // Same colour constant the injector uses, so the dim reads the same here as in WhatsApp.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(WallpaperImage.DIM_COLOR).copy(alpha = dim / 100f)),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun WallpaperThumbnail(path: String?, stamp: Long, dim: Int, blur: Int) {
+    if (path.isNullOrBlank() || !File(path).canRead()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("No wallpaper yet", color = Palette.FgMuted, fontSize = 14.sp)
+        }
+        return
+    }
+    val previewBitmap = LocalPreviewWallpaper.current
+    // Keyed on the stamp too: the picker always writes the same file, so the path alone never changes.
+    val bitmap = remember(path, stamp, previewBitmap) {
+        previewBitmap ?: BitmapDecoder.decodeScaled(File(path), 800, 800)
+    }
+    if (bitmap == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Couldn't load the image", color = Palette.FgMuted, fontSize = 14.sp)
+        }
+        return
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Shared with the chat previews (previewBlurDp) so the two cannot drift apart.
+        val blurDp = previewBlurDp(blur, with(LocalDensity.current) { maxHeight.toPx() })
+
+        val imageModifier = if (blurDp.value > 0.1f) {
+            Modifier.fillMaxSize().blur(blurDp)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "Wallpaper preview",
+            modifier = imageModifier,
+            contentScale = ContentScale.Crop,
+        )
+        if (dim > 0) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

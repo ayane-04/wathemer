@@ -4,11 +4,14 @@ package com.wathemer.app.hooks.dexkit
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Resources
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.NinePatchDrawable
 import android.text.TextPaint
+import android.text.style.ReplacementSpan
 import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -546,6 +549,190 @@ object Deobfuscator {
         )
         return tickTintedMethod to tickCachedMethod
     }
+
+    // ── The server settings' number getter and the home tab list ──────────
+
+    private const val SETTING_INT_CACHE_KEY = "setting_int_class"
+
+    private var settingIntResolved = false
+    private var settingIntMethod: Method? = null
+
+    /** WhatsApp's server-setting number getter: in the class whose code says "Unknown IntField", its one public int-to-int method. Idempotent. */
+    @Synchronized
+    fun loadSettingIntGetter(application: Application, classLoader: ClassLoader): Method? {
+        if (settingIntResolved) return settingIntMethod
+        settingIntResolved = true
+        ensureCache(application)
+        cache.getString(SETTING_INT_CACHE_KEY)?.let { name ->
+            val m = runCatching { settingIntGetterOf(Class.forName(name, false, classLoader)) }.getOrNull()
+            if (m != null) {
+                settingIntMethod = m
+                dlog("setting int getter via cache -> $name#${m.name}")
+                return m
+            }
+            cache.remove(SETTING_INT_CACHE_KEY)
+        }
+        // Only a cache miss opens DexKit, so a warm start never does.
+        val bridge = (if (ensureBridge(application)) bridgeOrNull() else null) ?: run {
+            dlog("setting int getter UNRESOLVED; DexKit bridge not open")
+            return null
+        }
+        val hits = bridge.findMethod(
+            FindMethod.create().matcher(MethodMatcher.create().addUsingString("Unknown IntField")),
+        )
+        for (h in hits) {
+            val cls = runCatching { Class.forName(h.declaredClassName, false, classLoader) }.getOrNull() ?: continue
+            val m = settingIntGetterOf(cls) ?: continue
+            settingIntMethod = m
+            cache.putString(SETTING_INT_CACHE_KEY, cls.name)
+            dlog("setting int getter via string -> ${cls.name}#${m.name}")
+            return m
+        }
+        dlog("setting int getter UNRESOLVED; ${hits.size} methods carry the string")
+        return null
+    }
+
+    private const val TAB_LIST_CACHE_KEY = "tab_list_method"
+
+    private var tabListResolved = false
+    private var tabListMethod: Method? = null
+
+    /** WhatsApp's home tab list: the one method taking nothing and returning an ArrayList that uses the chats, updates and calls tab ids. Idempotent. */
+    @Synchronized
+    fun loadTabListMethod(application: Application, classLoader: ClassLoader): Method? {
+        if (tabListResolved) return tabListMethod
+        tabListResolved = true
+        ensureCache(application)
+        cache.getString(TAB_LIST_CACHE_KEY)?.let { spec ->
+            val parts = spec.split('#')
+            val m = if (parts.size != 2) null else runCatching {
+                tabListOf(Class.forName(parts[0], false, classLoader).getDeclaredMethod(parts[1]))
+            }.getOrNull()
+            if (m != null) {
+                tabListMethod = m
+                dlog("tab list via cache -> $spec")
+                return m
+            }
+            cache.remove(TAB_LIST_CACHE_KEY)
+        }
+        // Only a cache miss opens DexKit, so a warm start never does.
+        val bridge = (if (ensureBridge(application)) bridgeOrNull() else null) ?: run {
+            dlog("tab list UNRESOLVED; DexKit bridge not open")
+            return null
+        }
+        val hits = bridge.findMethod(
+            FindMethod.create().matcher(
+                MethodMatcher.create()
+                    .returnType(java.util.ArrayList::class.java)
+                    .addUsingNumber(200)
+                    .addUsingNumber(300)
+                    .addUsingNumber(400),
+            ),
+        ).mapNotNull { h -> runCatching { tabListOf(h.getMethodInstance(classLoader)) }.getOrNull() }
+        // Exactly one, or nothing: a second candidate means the shape moved, and a wrong hook reorders the wrong list.
+        val m = hits.singleOrNull() ?: run {
+            dlog("tab list UNRESOLVED; ${hits.size} candidates")
+            return null
+        }
+        tabListMethod = m
+        cache.putString(TAB_LIST_CACHE_KEY, "${m.declaringClass.name}#${m.name}")
+        dlog("tab list via numbers -> ${m.declaringClass.name}#${m.name}")
+        return m
+    }
+
+    /** [m] when it takes nothing and returns an ArrayList, as the tab list does. */
+    private fun tabListOf(m: Method): Method? =
+        m.takeIf { it.parameterTypes.isEmpty() && it.returnType == java.util.ArrayList::class.java && !Modifier.isStatic(it.modifiers) }
+
+    // ── The group mention pill ───────────────────────────────────────────
+
+    // The query's version is in the key, so a changed query never trusts an old answer.
+    private const val MENTION_PILL_CACHE_KEY = "mention_pill_class_v1"
+    private const val ROUND_RECT = "Landroid/graphics/Canvas;->drawRoundRect(Landroid/graphics/RectF;FFLandroid/graphics/Paint;)V"
+    private const val LAYOUT_DRAW = "Landroid/text/Layout;->draw(Landroid/graphics/Canvas;)V"
+
+    private var mentionPillResolved = false
+    private var mentionPillDraw: Method? = null
+
+    /** The group mention pill's draw: the one ReplacementSpan draw that rounds a rect and draws a Layout, on a (Resources, _, _, CharSequence) span. Idempotent. */
+    @Synchronized
+    fun loadMentionPillDrawMethod(application: Application, classLoader: ClassLoader): Method? {
+        if (mentionPillResolved) return mentionPillDraw
+        mentionPillResolved = true
+        ensureCache(application)
+        cache.getString(MENTION_PILL_CACHE_KEY)?.let { name ->
+            // Empty: this WhatsApp build was searched and has no pill, so DexKit stays shut.
+            if (name.isEmpty()) {
+                dlog("mention pill absent on this WhatsApp (cached)")
+                return null
+            }
+            val m = runCatching { pillDrawOf(Class.forName(name, false, classLoader)) }.getOrNull()
+            if (m != null) {
+                mentionPillDraw = m
+                dlog("mention pill via cache -> $name")
+                return m
+            }
+            cache.remove(MENTION_PILL_CACHE_KEY)
+        }
+        // Only a cache miss opens DexKit, so a warm start never does.
+        val bridge = (if (ensureBridge(application)) bridgeOrNull() else null) ?: run {
+            dlog("mention pill UNRESOLVED; DexKit bridge not open")
+            return null
+        }
+        val hits = runCatching {
+            bridge.findMethod(
+                FindMethod.create().matcher(
+                    MethodMatcher.create()
+                        .name("draw")
+                        .declaredClass(ClassMatcher.create().superClass("android.text.style.ReplacementSpan")),
+                ),
+            )
+        }.getOrElse {
+            dlog("mention pill query threw: ${it.stackTraceToString()}")
+            return null
+        }
+        // The shape decides; the calls only break a tie, so a DexKit that lists no framework calls still resolves it.
+        val shaped = hits.mapNotNull { h ->
+            runCatching { pillDrawOf(Class.forName(h.declaredClassName, false, classLoader)) }.getOrNull()?.let { m -> h to m }
+        }
+        val picked = if (shaped.size <= 1) shaped else shaped.filter { (h, _) ->
+            runCatching { h.invokes.map { it.descriptor }.let { ROUND_RECT in it && LAYOUT_DRAW in it } }
+                .onFailure { dlog("mention pill: invokes of ${h.declaredClassName} threw: $it") }
+                .getOrDefault(false)
+        }
+        // Exactly one, or nothing: a second candidate means the shape moved.
+        val m = picked.singleOrNull()?.second ?: run {
+            dlog("mention pill UNRESOLVED; ${picked.size} candidates of ${hits.size} ReplacementSpan draws")
+            cache.putString(MENTION_PILL_CACHE_KEY, "")
+            return null
+        }
+        mentionPillDraw = m
+        cache.putString(MENTION_PILL_CACHE_KEY, m.declaringClass.name)
+        dlog("mention pill via DexKit -> ${m.declaringClass.name}")
+        return m
+    }
+
+    /** [cls]'s own draw when it is a ReplacementSpan built from (Resources, _, _, CharSequence), as the pill is. */
+    private fun pillDrawOf(cls: Class<*>): Method? {
+        if (!ReplacementSpan::class.java.isAssignableFrom(cls)) return null
+        val shaped = cls.declaredConstructors.any { c ->
+            val p = c.parameterTypes
+            p.size == 4 && p[0] == Resources::class.java && p[3] == CharSequence::class.java
+        }
+        if (!shaped) return null
+        val int = Int::class.javaPrimitiveType
+        return cls.getDeclaredMethod(
+            "draw", Canvas::class.java, CharSequence::class.java, int, int, Float::class.javaPrimitiveType, int, int, int, Paint::class.java,
+        ).apply { isAccessible = true }
+    }
+
+    /** The class's one public instance method taking and returning an int; two or more leaves it unresolved. */
+    private fun settingIntGetterOf(cls: Class<*>): Method? =
+        cls.declaredMethods.singleOrNull { m ->
+            Modifier.isPublic(m.modifiers) && !Modifier.isStatic(m.modifiers) &&
+                m.returnType == Int::class.javaPrimitiveType &&
+                m.parameterTypes.size == 1 && m.parameterTypes[0] == Int::class.javaPrimitiveType
+        }
 
     /** `class#name` from the cache back to that class's one static three-parameter method of the name, else the key is dropped. */
     private fun cachedStaticMethod(key: String, classLoader: ClassLoader): Method? {

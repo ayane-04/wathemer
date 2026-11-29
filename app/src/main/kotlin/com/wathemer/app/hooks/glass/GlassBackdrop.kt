@@ -17,6 +17,7 @@ import com.wathemer.app.glass.BitmapBlur
 import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.WallpaperRecord
 import de.robv.android.xposed.XposedBridge
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Bumped on every wallpaper geometry change; a record whose epoch lags re-derives its placements. */
@@ -77,7 +78,14 @@ private fun cropScaleOf(img: ImageView, src: Bitmap): Float {
 }
 
 /** The shrunk copies for one source bitmap at one dim; the pair is the identity, not the bitmap alone. */
-private class Shrunk(val dimAlpha: Int, val bubble: Bitmap?, val bubbleFolded: Boolean, val selection: Bitmap?)
+private class Shrunk(
+    val dimAlpha: Int,
+    val bubble: Bitmap?,
+    val bubbleFolded: Boolean,
+    val selection: Bitmap?,
+    val bubbleSigma: Float,
+    val selectionSigma: Float,
+)
 
 /** Shared per source bitmap, weakly. A value never references the source, so an entry dies with its bitmap. */
 private val shrunkRegistry = WeakHashMap<Bitmap, ArrayList<Shrunk>>()
@@ -147,7 +155,10 @@ internal fun wallpaperRecordOf(host: View): WallpaperRecord? {
 private fun buildRecord(src: Bitmap, dimAlpha: Int, cropScale: Float): WallpaperRecord? {
     val shared = shrunkRegistry[src]?.firstOrNull { it.dimAlpha == dimAlpha }
         ?: buildShrunk(src, dimAlpha, cropScale) ?: return null
-    return WallpaperRecord(src, dimAlpha, shared.bubble, shared.bubbleFolded, shared.selection)
+    return WallpaperRecord(
+        src, dimAlpha, shared.bubble, shared.bubbleFolded, shared.selection,
+        bubbleSigma = shared.bubbleSigma, selectionSigma = shared.selectionSigma,
+    )
 }
 
 /** Deep and light copies; the dim is folded so refraction matches the screen. */
@@ -159,9 +170,12 @@ private fun buildShrunk(src: Bitmap, dimAlpha: Int, cropScale: Float): Shrunk? {
         FrostDrawable.FROST_RADIUS
     }
     val bubble = FrostDrawable.shrinkOf(src, LINEAR_COPY, radius)
+    // iOS style's stamps read this copy too, so there it takes three light passes: the same sigma, without a box's edges.
+    val selRadius = if (IOS_STYLE) 1 else SELECT_RADIUS
+    val selPasses = if (IOS_STYLE) 3 else 1
     val selection = runCatching {
         val small = BitmapBlur.halveTo(src, SELECT_SHRINK)
-        val soft = BitmapBlur.boxBlur(small, SELECT_RADIUS, 1)
+        val soft = BitmapBlur.boxBlur(small, selRadius, selPasses)
         if (small !== src) small.recycle()
         soft
     }.getOrNull()
@@ -175,7 +189,11 @@ private fun buildShrunk(src: Bitmap, dimAlpha: Int, cropScale: Float): Shrunk? {
             runCatching { Canvas(selection).drawColor(dimAlpha shl 24, PorterDuff.Mode.SRC_OVER) }
         }
     }
-    val shrunk = Shrunk(dimAlpha, bubble, folded, selection)
+    val shrunk = Shrunk(
+        dimAlpha, bubble, folded, selection,
+        bubbleSigma = bubble?.let { copySigma(src, it, radius, FrostDrawable.FROST_PASSES, cropScale) } ?: 0f,
+        selectionSigma = selection?.let { copySigma(src, it, selRadius, selPasses, cropScale) } ?: 0f,
+    )
     // Never register a copy that is the source itself: the registry's value would pin its own weak key.
     if (bubble !== src && selection !== src) {
         val list = shrunkRegistry.getOrPut(src) { ArrayList(2) }
@@ -188,6 +206,14 @@ private fun buildShrunk(src: Bitmap, dimAlpha: Int, cropScale: Float): Shrunk? {
             "radius=$radius crop=$cropScale",
     )
     return shrunk
+}
+
+/** A copy's blur as a screen-px sigma: its box passes as a Gaussian's variance, from copy texels through source px. */
+private fun copySigma(src: Bitmap, copy: Bitmap, radius: Int, passes: Int, cropScale: Float): Float {
+    if (copy === src || copy.width <= 0) return 0f
+    val n = 2 * radius + 1
+    val texels = Math.sqrt(passes * (n * n - 1) / 12.0).toFloat()
+    return texels * (src.width.toFloat() / copy.width) * cropScale
 }
 
 /** Shrunk to original to imageMatrix to screen; one definition for every bitmap the record carries, so their placements cannot drift. */
@@ -247,11 +273,25 @@ internal val screenSnapPlace = Matrix()
 
 private val snapLoc = IntArray(2)
 
+/** The window the snapshot shows; a popup over another screen must never draw it. */
+private var screenSnapDecor: WeakReference<View>? = null
+
+/** Surfaces drawing from the snapshot, redrawn once a fresh one lands. */
+private val snapWaiters = ArrayList<WeakReference<View>>()
+
+/** The snapshot as a record, so a stamp samples the screen behind it as it would the wallpaper; rebuilt per snapshot. */
+private var screenSnapRecord: WallpaperRecord? = null
+
 /** Once per popup open. The listener is on the main thread, so no draw sees a half-swapped pair. */
 internal fun requestScreenSnap(anchor: View) {
-    if (screenSnapPending) return
     val win = activityOf(anchor)?.window ?: return
     val decor = win.decorView
+    // Another screen's snapshot is worse than the wallpaper for the frame or two until this one lands.
+    if (screenSnapDecor?.get() !== decor) {
+        screenSnap = null
+        screenSnapRecord = null
+    }
+    if (screenSnapPending) return
     if (decor.width <= 0 || decor.height <= 0) return
     val w = (decor.width / POPUP_SNAP_COPY).coerceAtLeast(1)
     val h = (decor.height / POPUP_SNAP_COPY).coerceAtLeast(1)
@@ -272,6 +312,10 @@ internal fun requestScreenSnap(anchor: View) {
                     )
                     screenSnapPlace.postTranslate(snapLoc[0].toFloat(), snapLoc[1].toFloat())
                     screenSnap = soft
+                    screenSnapRecord = null
+                    screenSnapDecor = WeakReference(decor)
+                    for (w in snapWaiters) w.get()?.invalidate()
+                    snapWaiters.clear()
                 } else {
                     logOnce("popup snapshot: PixelCopy returned $res, staying on the wallpaper")
                 }
@@ -282,4 +326,38 @@ internal fun requestScreenSnap(anchor: View) {
         screenSnapPending = false
         logOnce("popup snapshot threw, staying on the wallpaper: $it")
     }
+}
+
+/** [v] sits in a window over its Activity's own, such as a dialog, a popup or a tooltip. */
+internal fun inOverlayWindow(v: View): Boolean {
+    val decor = activityOf(v)?.window?.decorView ?: return false
+    return v.rootView !== decor
+}
+
+/** For a surface in a window over its Activity's: the next snapshot of the Activity is asked for, and [v] redrawn when it lands. */
+internal fun watchScreenSnap(v: View) {
+    if (!inOverlayWindow(v)) return
+    snapWaiters.removeAll { it.get() == null }
+    if (snapWaiters.none { it.get() === v }) snapWaiters.add(WeakReference(v))
+    requestScreenSnap(v)
+}
+
+/** What sits behind [v]: the snapshot of its Activity when [v] floats over it in another window, else the wallpaper. */
+internal fun behindRecordOf(v: View): WallpaperRecord? {
+    val snap = screenSnap
+    val decor = activityOf(v)?.window?.decorView
+    if (snap != null && decor != null && v.rootView !== decor && screenSnapDecor?.get() === decor) {
+        var rec = screenSnapRecord
+        if (rec == null || rec.src !== snap) {
+            // The snapshot is the composited screen, dim and all, so nothing is left to fold in.
+            rec = WallpaperRecord(snap, 0, snap, true, null).apply {
+                bubblePlacement = Matrix(screenSnapPlace)
+                srcPlacement = Matrix(screenSnapPlace)
+                placementEpoch = wallpaperGeometryEpoch
+            }
+            screenSnapRecord = rec
+        }
+        return rec
+    }
+    return wallpaperRecordOf(v)
 }

@@ -24,14 +24,16 @@ class GlassBubbleDrawable(
     private val rowProvider: () -> View?,
     /** Hands the row, its bubble's raw bounds and the flags to the hook that feeds the list's bubble layer. */
     private val report: (View, Rect, Int) -> Unit,
-    /** True once the list's own layer is drawing the bubbles; with a row known too, this draws nothing. */
-    private val listDraws: () -> Boolean,
+    /** True when the list's own layer draws this row's bubble, so this draws nothing. */
+    private val listDraws: (View) -> Boolean,
     /** GlassBubblePane.FLAG_* bits; fresh per factory call, so it is per-message state the layer cannot hold. */
     private val flag: Int = 0,
     /** Flattened-corner radius px for a grouped continuation; 0 turns merging off. */
     private val flatRadiusPx: Float = 0f,
     /** The pack silhouette for this bubble's flag and size, when its side is a mask pack; null keeps the rounded rect. */
     private val maskFor: ((flag: Int, w: Int, h: Int) -> MaskRef?)? = null,
+    /** iOS style's recipe for the row's window, read per draw; null is WaThemer's own glass. */
+    private val ios: ((View) -> IosRecipe?)? = null,
 ) : Drawable() {
 
     companion object {
@@ -84,21 +86,22 @@ class GlassBubbleDrawable(
         if (b.width() <= 0 || b.height() <= 0) return
 
         val row = rowProvider()
+        if (row != null && ios != null) params.ios = ios.invoke(row)
         // Report first, whether or not this draws: the only moment the bubble's rect inside its row is observable.
         if (row != null) {
             reported.set(b)
             report(row, reported, flag)
         }
         // The list's own layer already draws these bubbles; painting here too would double the material.
-        // Gate on row != null as well: listDraws is process-wide, and Message info rows lost their glass.
-        if (row != null && listDraws()) return
+        // Asked per row: the layer draws its own list's rows only, and Message info's row is no row of it.
+        if (row != null && listDraws(row)) return
 
         // Resolved before the clip: whether the pack can be the edge at all decides which box this bubble keeps.
         val rec: WallpaperRecord? = if (row != null) source(row) else null
         val bmp: Bitmap? = rec?.bubble
 
         // Where the pack is the edge, keep the whole box for the overhang WhatsApp draws past the row; elsewhere rounded glass would stretch over the padding.
-        if (maskFor != null && bmp != null && painter.shapesMasks) {
+        if (maskFor != null && bmp != null && painter.shapesMasks(params.ios != null)) {
             clip.set(b)
         } else {
             clamp(b, row?.height ?: 0, insetX, insetY, clip)
@@ -131,8 +134,9 @@ class GlassBubbleDrawable(
             radii = radii,
             sharp = rec?.src, sharpPlace = rec?.srcPlacement,
             sharpDim = if (rec != null && rec.bubbleDimFolded) rec.dimAlpha / 255f else 0f,
-            // Rasterised on this thread, so built only where the fused path will read it.
-            mask = if (bmp != null && painter.shapesMasks) maskAt(b) else null,
+            // Rasterised on this thread, so built only where a program will read it.
+            mask = if (bmp != null && painter.shapesMasks(params.ios != null)) maskAt(b) else null,
+            rec = rec,
         )
     }
 

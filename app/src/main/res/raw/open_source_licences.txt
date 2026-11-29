@@ -382,6 +382,32 @@ The DexKit binding, uCrop and FlatBuffers are all licensed under this licence.
    limitations under the License.
 
 --------------------------------------------------------------------------------
+adaptive_liquid_glass (MIT)
+--------------------------------------------------------------------------------
+iOS style Liquid Glass ports the glass shader and the measured constants of adaptive_liquid_glass
+(https://github.com/AymanOmara/adaptive_liquid_glass) to Android: the IOS_AGSL and IOS_RIM_AGSL programs in
+GlassShader.kt and the recipes in IosRecipe.kt.
+
+MIT License
+
+Copyright (c) 2026 Ayman Omara
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
 Bubble artwork
 --------------------------------------------------------------------------------
 The bubble nine-patches in res/drawable-xxhdpi/ are shape masks and illustrations imported from

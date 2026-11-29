@@ -31,6 +31,8 @@ class FrostDrawable(
     private val ignorePadding: Boolean = false,
     /** A pill's own recipe for the bubble program; null keeps the bitmap stamp. The painter writes into it, so never share one. */
     private val optics: GlassParams? = null,
+    /** Over the screen's content rather than the wallpaper: the menus' glass, as Apple's stamp is near clear at a panel's size and its text needs the scrim. */
+    private val overContent: Boolean = false,
 ) : Drawable() {
 
     // Weak: forcedBg holds this drawable, and a strong view here would pin its own map key.
@@ -104,6 +106,9 @@ class FrostDrawable(
         }
         if (clip.width() <= 0f || clip.height() <= 0f) return
         val r = minOf(radius, clip.height() / 2f)
+        // iOS style: a stamp over the wallpaper is Apple's glass, with or without a copy to show.
+        val ios = if (source != null && !overContent) iosFor?.invoke(view) else null
+        if (ios != null && drawIos(canvas, dm.density, rec, ios, r)) return
         // The pill as glass: the program draws the tint and the rim, so nothing below runs for it.
         if (optics != null && small != null && rec.bubblePlacement != null && canvas.isHardwareAccelerated &&
             GlassShader.supported && drawOptics(canvas, dm.density, rec, small, r)
@@ -154,6 +159,35 @@ class FrostDrawable(
         }
     }
 
+    /** iOS style's glass for this stamp, its own recipe or the pill's; guarded whole and falling through to the stamp. */
+    private fun drawIos(canvas: Canvas, density: Float, rec: WallpaperRecord?, ios: IosRecipe, r: Float): Boolean {
+        return try {
+            val p = optics ?: iosParams ?: GlassParams(density).also { iosParams = it }
+            p.ios = ios
+            p.cornerRadius = r
+            // A pixel in: the painter draws one past its rect for the edge, and the parent clips at the bounds.
+            opticsClip.set(clip)
+            opticsClip.inset(1f, 1f)
+            if (opticsClip.width() <= 0f || opticsClip.height() <= 0f) return false
+            opticsPainter(density).paint(
+                canvas, opticsClip, p, 0, rec?.bubble, rec?.bubblePlacement,
+                screenX = loc[0] + opticsClip.left, screenY = loc[1] + opticsClip.top,
+                dim = rec?.bubbleDim ?: 0f, rimColor = 0, rimWidth = 0f,
+                rec = rec,
+            )
+            true
+        } catch (t: Throwable) {
+            if (!loggedOpticsThrow) {
+                loggedOpticsThrow = true
+                Log.w("WaThemer.Frost", "iOS glass threw, stamp kept", t)
+            }
+            false
+        }
+    }
+
+    /** The recipe the painter reads for a stamp with no pill recipe of its own; built on the first iOS draw. */
+    private var iosParams: GlassParams? = null
+
     override fun setAlpha(alpha: Int) = Unit
     override fun setColorFilter(colorFilter: ColorFilter?) = Unit
 
@@ -166,10 +200,13 @@ class FrostDrawable(
 
         /** Three box passes of this radius at a quarter size: the fixed frost, used when the copies do not follow the slider. */
         const val FROST_RADIUS = 2
-        private const val FROST_PASSES = 3
+        const val FROST_PASSES = 3
 
         /** Process-wide latch: a pill re-binds often, and a per-instance latch would log per bind. */
         private var loggedOpticsThrow = false
+
+        /** iOS style's recipe for a view's window, set by the hook; null, or a null answer, keeps WaThemer's stamp. */
+        @JvmStatic var iosFor: ((View) -> IosRecipe?)? = null
 
         /** One painter per density for the pills, apart from the bubbles': their params would churn each other's push guard. */
         private val opticsPainters = HashMap<Float, BubbleGlassPainter>()

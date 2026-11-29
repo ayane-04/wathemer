@@ -27,13 +27,13 @@ class BackdropCapture(
 
         /** HWUI's radius to sigma mapping for createBlurEffect, and its inverse. */
         private fun sigmaOf(radiusPx: Float): Float = if (radiusPx > 0f) 0.57735f * radiusPx + 0.5f else 0f
-        private fun radiusOf(sigma: Float): Float = if (sigma > 0.5f) (sigma - 0.5f) / 0.57735f else 0f
+        internal fun radiusOf(sigma: Float): Float = if (sigma > 0.5f) (sigma - 0.5f) / 0.57735f else 0f
 
         /** True only while live views draw into a pane's own RenderNode: a ripple drawn there arms its animator against that node, and the frame's real draw throws "Target already set!". */
         @Volatile
         @JvmStatic
         var capturing: Boolean = false
-            private set
+            internal set
 
         /** Every attached capture, main thread only; the cycle guard walks it on each capture. */
         private val live = ArrayList<BackdropCapture>()
@@ -49,6 +49,9 @@ class BackdropCapture(
 
         /** Panes below this smaller side gain nothing from a rim and would pay a whole pass for it. */
         private const val RIM_MIN_SIDE_DP = 70f
+
+        /** iOS style bends at this divisor at most on all but a large pane: a smaller pane's band is too narrow to survive a coarser one. */
+        private const val IOS_LENS_SCALE = 2f
 
         /** The live-pane rim costs an offscreen layer and a pass per pane; the hook turns it on only when asked. */
         @JvmStatic
@@ -69,7 +72,7 @@ class BackdropCapture(
         private set
 
     /** No content yet, or a display list the system dropped (an Activity stop takes every one in the window). */
-    val needsFreshCapture: Boolean get() = !hasContent || !glassNode.hasDisplayList()
+    val needsFreshCapture: Boolean get() = !hasContent || !glassNode.hasDisplayList() || (iosActive && !lensNode.hasDisplayList())
 
     /** [node] keeps the capture sharp, since refraction can only bend detail that still exists; [glassNode] redraws it at effectScaleFor's divisor and carries the shader with the blur chained after. */
     val node = RenderNode("wathemer-backdrop")
@@ -133,7 +136,7 @@ class BackdropCapture(
         if (host.width <= 0 || host.height <= 0) return false
 
         // The frost path is unchanged by the finer capture: glassNode redraws it at its own divisor.
-        val rimLive = liveRim && src != null && params.detail > 0f && params.refractionEnabled &&
+        val rimLive = liveRim && src != null && params.ios == null && params.detail > 0f && params.refractionEnabled &&
             minOf(host.width, host.height) >= RIM_MIN_SIDE_DP * params.density && rimShader != null
         val scale = if (rimLive) minOf(params.downsample, RIM_DOWNSAMPLE) else params.downsample
         val es = effectScaleFor()
@@ -209,6 +212,13 @@ class BackdropCapture(
             node.endRecording()
         }
 
+        val ios = params.ios
+        if (ios != null && captureIos(ios, w, h)) {
+            hasContent = true
+            return true
+        }
+        iosActive = false
+
         // Read before the main effect resets it: the rim effect keys on the same staleness.
         val dirty = effectDirty
         applyEffectIfNeeded(scale, w, h, es)
@@ -228,6 +238,7 @@ class BackdropCapture(
         } finally {
             glassNode.endRecording()
         }
+        if (glassNode.alpha != contentAlpha) glassNode.alpha = contentAlpha
 
         if (rimLive) {
             // The sharp node again, bent by the rim program at the capture's own divisor; the plateau returns nothing.
@@ -287,7 +298,119 @@ class BackdropCapture(
     /** Scales only the transmitted image. A display-list property, so the effect chain is never rebuilt for it. */
     fun setContentAlpha(a: Float) {
         val v = a.coerceIn(0f, 1f)
-        if (glassNode.alpha != v) glassNode.alpha = v
+        contentAlpha = v
+        // iOS style fades its own pass; its blur node is an input and stays opaque.
+        val n = if (iosActive) lensNode else glassNode
+        if (n.alpha != v) n.alpha = v
+    }
+
+    private var contentAlpha = 1f
+
+    // ── iOS style ──────────────────────────────────────────────────────────────────────
+    // Apple's order: the capture is blurred first and the bend reads the blurred copy, so the bend stays crisp.
+    private val lensNode = RenderNode("wathemer-ios")
+
+    /** True while this pane draws the iOS pass; the view then skips its own light passes. */
+    var iosActive = false
+        private set
+
+    /** A recipe is set: the pane draws iOS or nothing, never a frame of the WaThemer passes; without the program, iOS is its frost alone. */
+    val iosReady: Boolean
+        get() = params.ios != null
+
+    /** The bar's held look for iOS style: 0 at rest, 1 while a lens is held, 2 while it is dragged. */
+    var iosLight = 0f
+
+    private var iosLightUsed = 0f
+    private var lensW = 0
+    private var lensH = 0
+    private var iosRecipe: IosRecipe? = null
+    private var iosBw = -1
+    private var iosBh = -1
+    private var iosLw = -1
+    private var iosLh = -1
+    private var iosLens = -1f
+    private var iosCapped = false
+
+    private val iosShader: RuntimeShader? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) GlassShader.newIosShader() else null
+    }
+
+    /** Blur the capture at the cheapest divisor its sigma allows, then bend and tone it at [IOS_LENS_SCALE]; without the program the blur takes the recipe's colour and nothing bends. */
+    private fun captureIos(ios: IosRecipe, w: Int, h: Int): Boolean {
+        val rs = iosShader
+        val d = params.density
+        val hw = host.width
+        val hh = host.height
+        var sx = ios.sigmaX(d, hw, hh)
+        var sy = ios.sigmaY(d, hw, hh)
+        // Never blurrier than the slider allows: past it the frost stops growing and its wide tail goes, so big glass stays see-through.
+        val cap = GlassParams.iosFrostCap
+        val even = ios.sigma(d, hw, hh)
+        val capped = cap > 0f && even > cap
+        if (capped) {
+            sx *= cap / even
+            sy *= cap / even
+        }
+        val large = if (hw.toLong() * hh > 600_000L) 2f else 1f
+        val esBlur = maxOf(large, maxOf(sx, sy) / NODE_SIGMA_CAP).coerceAtMost(MAX_EFFECT_SCALE)
+        // A large pane bends at the blur's own divisor, which still puts several steps across its frost and its band.
+        val esLens = if (large > 1f) esBlur else minOf(IOS_LENS_SCALE, esBlur)
+        val bw = ceil(hw / esBlur).toInt().coerceAtLeast(1)
+        val bh = ceil(hh / esBlur).toInt().coerceAtLeast(1)
+        val lw = ceil(hw / esLens).toInt().coerceAtLeast(1)
+        val lh = ceil(hh / esLens).toInt().coerceAtLeast(1)
+        val light = iosLight
+        if (effectDirty || ios !== iosRecipe || bw != iosBw || bh != iosBh || lw != iosLw || lh != iosLh || lensScale != iosLens ||
+            light != iosLightUsed || capped != iosCapped
+        ) {
+            effectDirty = false
+            iosRecipe = ios
+            iosCapped = capped
+            iosBw = bw
+            iosBh = bh
+            iosLw = lw
+            iosLh = lh
+            iosLens = lensScale
+            iosLightUsed = light
+            // The WaThemer chain rebuilds if this pane ever leaves iOS style.
+            effectRadius = -1f
+            val rx = radiusOf(sx / esBlur)
+            val ry = radiusOf(sy / esBlur)
+            val blur = if (rx <= 0f && ry <= 0f) null else RenderEffect.createBlurEffect(rx, ry, Shader.TileMode.CLAMP)
+            if (rs != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                glassNode.setRenderEffect(blur)
+                GlassShader.applyIosUniforms(rs, ios, d, hw, hh, params.cornerRadius, esLens, lensScale, light, tail = !capped)
+                lensNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(rs, "content"))
+            } else {
+                // Without the program the colour rides the blur's own pass, and the pass after it only scales.
+                glassNode.setRenderEffect(IosFrost.colour(ios, d, hw, hh, blur, light))
+                lensNode.setRenderEffect(null)
+            }
+        }
+        glassNode.setPosition(0, 0, bw, bh)
+        val c = glassNode.beginRecording(bw, bh)
+        try {
+            c.scale(bw.toFloat() / w, bh.toFloat() / h)
+            c.drawRenderNode(node)
+        } finally {
+            glassNode.endRecording()
+        }
+        lensNode.setPosition(0, 0, lw, lh)
+        val lc = lensNode.beginRecording(lw, lh)
+        try {
+            lc.scale(lw.toFloat() / bw, lh.toFloat() / bh)
+            lc.drawRenderNode(glassNode)
+        } finally {
+            lensNode.endRecording()
+        }
+        if (glassNode.alpha != 1f) glassNode.alpha = 1f
+        if (lensNode.alpha != contentAlpha) lensNode.alpha = contentAlpha
+        lensW = lw
+        lensH = lh
+        iosActive = true
+        rimHasContent = false
+        return true
     }
 
     /** The rim follows materialize itself, not the content's boosted curve, so both rim paths assemble alike. */
@@ -296,9 +419,17 @@ class BackdropCapture(
         if (rimNode.alpha != v) rimNode.alpha = v
     }
 
-    /** Draw [glassNode] at [host]'s size; it carries both effects, so no path may skip it. */
+    /** Draw [glassNode] at [host]'s size, through [lensNode] under iOS style; the effects live on those nodes, so no path may skip them. */
     fun draw(canvas: RecordingCanvas) {
         if (!hasContent) return
+        if (iosActive) {
+            if (lensW <= 0 || lensH <= 0) return
+            val save = canvas.save()
+            canvas.scale(host.width.toFloat() / lensW, host.height.toFloat() / lensH)
+            canvas.drawRenderNode(lensNode)
+            canvas.restoreToCount(save)
+            return
+        }
         val fw = nodeW
         val fh = nodeH
         if (fw <= 0 || fh <= 0) return
@@ -323,6 +454,9 @@ class BackdropCapture(
     fun release() {
         node.discardDisplayList()
         glassNode.discardDisplayList()
+        lensNode.discardDisplayList()
+        iosActive = false
+        iosRecipe = null
         rimNode.discardDisplayList()
         rimHasContent = false
         rimScale = -1f

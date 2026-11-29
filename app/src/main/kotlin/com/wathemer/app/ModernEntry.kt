@@ -10,11 +10,13 @@ import com.wathemer.app.hooks.BubbleShapes
 import com.wathemer.app.hooks.ChatHeaderColors
 import com.wathemer.app.hooks.ChatWallpaperMenu
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.ScreenDump
 import com.wathemer.app.hooks.ComposeBarColors
 import com.wathemer.app.hooks.EffectsOverlays
 import com.wathemer.app.hooks.FontSwap
 import com.wathemer.app.hooks.HomeActivityHook
 import com.wathemer.app.hooks.HostAppInit
+import com.wathemer.app.hooks.MentionPillColors
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.QuoteAndLabelColors
 import com.wathemer.app.hooks.SystemBars
@@ -73,6 +75,8 @@ class ModernEntry : XposedModule() {
             // Registers the one Activity callback set; every lifecycle client rides it, whenever it registered.
             try { ActivityLifecycle.attach(app) }
             catch (t: Throwable) { HookLog.fail("lifecycle/activity", t) }
+            try { ScreenDump.install() }
+            catch (t: Throwable) { HookLog.fail("diag/screenDump", t) }
             // Read before the installers below; the ones covering WaEnhancer's surfaces consult it as they register.
             try { WaeCompat.load() }
             catch (t: Throwable) { HookLog.fail("compat/waenhancer", t) }
@@ -105,6 +109,8 @@ class ModernEntry : XposedModule() {
             catch (t: Throwable) { HookLog.fail("install/TickShapes", t) }
             try { TickAndLinkColors.install(app, classLoader); HookLog.arm("install/TickAndLinkColors") }
             catch (t: Throwable) { HookLog.fail("install/TickAndLinkColors", t) }
+            try { MentionPillColors.install(app, classLoader); HookLog.arm("install/MentionPillColors") }
+            catch (t: Throwable) { HookLog.fail("install/MentionPillColors", t) }
             // Liquid Glass. Gated on its own pref inside install(); off by default.
             try { GlassHook.install(app); HookLog.arm("install/GlassHook") }
             catch (t: Throwable) { HookLog.fail("install/GlassHook", t) }

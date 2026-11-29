@@ -33,6 +33,7 @@ object ThemeHook {
             }
             installFrameworkHooks(classLoader)
             installRefreshHook(classLoader)
+            followUiMode()
             XposedBridge.log("[$TAG] Theme hooks installed. ColorMap has ${ColorMap.size()} mappings.")
         } catch (t: Throwable) {
             XposedBridge.log("[$TAG] Theme hook install FAILED: $t")
@@ -53,6 +54,17 @@ object ThemeHook {
             "-> primary=#%08x bg=#%08x text=#%08x".format(primary, background, text)
         )
         ColorMap.rebuild(primary, background, text)
+    }
+
+    /** Substitution takes its seed set from the foreground Activity, set before that Activity inflates anything. */
+    private fun followUiMode() {
+        // Early so the first layout inflates under this Activity's mode; it reads the configuration and touches nothing else.
+        ActivityLifecycle.onCreatedEarly("colorMode") { a, _ ->
+            ColorMap.follow(a)
+            HookLog.hit("lifecycle/colorMode", a.javaClass.simpleName)
+        }
+        ActivityLifecycle.onResumed("colorMode") { a -> ColorMap.follow(a) }
+        HookLog.arm("lifecycle/colorMode")
     }
 
     /** hookAllMethods fails silently on no match; without the log a whole layer goes off the air unnoticed. */
@@ -79,7 +91,7 @@ object ThemeHook {
                     if (tv.type !in TypedValue.TYPE_FIRST_COLOR_INT..TypedValue.TYPE_LAST_COLOR_INT) {
                         return
                     }
-                    tv.data = ColorMap.substitute(tv.data)
+                    tv.data = ColorMap.substituteResource(tv.data)
                 }
             }
         )

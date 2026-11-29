@@ -66,6 +66,7 @@ data class ThemeGlass(
     val mediaViewer: Boolean = GlassDefaults.MEDIA_VIEWER,
     val brightCap: Int = GlassDefaults.BRIGHT_CAP,
     val immersiveNav: Boolean = GlassDefaults.IMMERSIVE_NAV,
+    val iosStyle: Boolean = GlassDefaults.IOS_STYLE,
     /** Whether Liquid Glass is on; null in a file from before themes carried it, which leaves the switch alone. */
     val enabled: Boolean? = null,
 )
@@ -372,7 +373,8 @@ object ThemeFile {
                     .put("stillSkipsScroll", g.stillSkipsScroll)
                     .put("mediaViewer", g.mediaViewer)
                     .put("brightCap", g.brightCap)
-                    .put("immersiveNav", g.immersiveNav),
+                    .put("immersiveNav", g.immersiveNav)
+                    .put("iosStyle", g.iosStyle),
             )
         }
         return root.toString(2)
@@ -474,6 +476,7 @@ object ThemeFile {
                 mediaViewer = o.optBoolean("mediaViewer", GlassDefaults.MEDIA_VIEWER),
                 brightCap = o.optInt("brightCap", GlassDefaults.BRIGHT_CAP).coerceIn(0, 100),
                 immersiveNav = o.optBoolean("immersiveNav", GlassDefaults.IMMERSIVE_NAV),
+                iosStyle = o.optBoolean("iosStyle", GlassDefaults.IOS_STYLE),
                 // A real boolean or nothing: junk must leave the switch alone, not turn glass off.
                 enabled = o.opt("enabled") as? Boolean,
             )

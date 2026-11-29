@@ -5,11 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RecordingCanvas
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
@@ -26,6 +30,8 @@ import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** A pane of glass, a blurred and tinted copy of [backdrop] behind its own children: point it at a sibling drawn before it; on Tiramisu and up the refraction pass runs too. */
@@ -73,7 +79,7 @@ class GlassView @JvmOverloads constructor(
                 }
                 if (sourceChanged?.invoke() == true) lastActivityMs = now
                 // A pager keeps its neighbour pages attached; their panes show nothing, so they capture nothing.
-                if (skipOffscreen && (screenLoc[0] >= resources.displayMetrics.widthPixels || screenLoc[0] + width <= 0)) {
+                if (skipOffscreen && offWindow()) {
                     return@OnPreDrawListener true
                 }
                 // Nothing live behind it: only the wallpaper views, or a dropped display list, change what it shows.
@@ -110,6 +116,15 @@ class GlassView @JvmOverloads constructor(
 
     /** Opt-in: no capture while the pane is wholly off-screen sideways. */
     var skipOffscreen = false
+
+    private val windowLoc = IntArray(2)
+
+    /** Wholly beside its window's own box on screen; a floating or split window starts right of the screen's edge. */
+    private fun offWindow(): Boolean {
+        val root = rootView ?: return false
+        root.getLocationOnScreen(windowLoc)
+        return screenLoc[0] >= windowLoc[0] + root.width || screenLoc[0] + width <= windowLoc[0]
+    }
 
     private var lastCaptureMs = 0L
 
@@ -602,6 +617,192 @@ class GlassView @JvmOverloads constructor(
         canvas.drawRoundRect(inset, inset, w - inset, h - inset, r, r, rimPaint)
     }
 
+    private val iosRimShader: RuntimeShader? by lazy {
+        if (GlassShader.supported) GlassShader.newIosRimShader() else null
+    }
+    private val iosRimPaint = Paint()
+    private var iosRimW = -1
+    private var iosRimH = -1
+    private var iosRimRadius = -1f
+    private var iosRimAlpha = -1f
+    private var iosRimOf: IosRecipe? = null
+
+    /** The iOS hairline over the pass, at full resolution; uniforms move only with size, shape or materialize. */
+    private fun drawIosRim(canvas: Canvas) {
+        val ios = params.ios ?: return
+        if (width <= 0 || height <= 0) return
+        val rs = iosRimShader
+        if (rs == null) {
+            drawIosRimStroke(canvas, ios)
+            return
+        }
+        if (iosRimW != width || iosRimH != height || iosRimRadius != params.cornerRadius ||
+            iosRimAlpha != materialize || iosRimOf !== ios
+        ) {
+            iosRimW = width
+            iosRimH = height
+            iosRimRadius = params.cornerRadius
+            iosRimAlpha = materialize
+            iosRimOf = ios
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                GlassShader.applyIosRimUniforms(rs, ios, resources.displayMetrics.density, width, height, params.cornerRadius, materialize)
+            }
+            iosRimPaint.shader = rs
+        }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), iosRimPaint)
+    }
+
+    private val iosStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+    }
+
+    // ── iOS style's tab row ─────────────────────────────────────────────────────────────
+    /** Fills the tab row over this pane at each draw; null, or false, draws the bar alone. */
+    var iosRow: ((IosRow) -> Boolean)? = null
+
+    /** True when the last draw ran the row program: the pill and the glow were drawn in it. */
+    var iosRowDrawn = false
+        private set
+
+    /** True when the last draw also put the row's glyphs on the glass, so WhatsApp's own may be hidden. */
+    var iosGlyphsDrawn = false
+        private set
+
+    private val row = IosRow()
+    private val rowNode = RenderNode("wathemer-ios-row")
+    private val rowShader: RuntimeShader? by lazy {
+        if (GlassShader.supported) GlassShader.newIosRowShader() else null
+    }
+    private var rowBoundGlyphs: Bitmap? = null
+    private var rowBoundVersion = -1
+    private var rowBoundEmpty = false
+    private val rowKey = FloatArray(ROW_KEY_SIZE)
+    private var rowEffectValid = false
+    private var rowBroken = false
+
+    /** Counts as activity, so the glass follows a held lens's light and swell each frame. */
+    fun noteActivity() {
+        lastActivityMs = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    /** The bar's glass through the row program; false without it, and the bar draws alone. */
+    private fun drawIosRow(rc: RecordingCanvas): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val rs = rowShader ?: return false
+        val ios = params.ios ?: return false
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return false
+        var rebuild = !rowEffectValid
+        val g = row.glyphs
+        if (g == null) {
+            // No glyphs yet: an empty child keeps the program whole while WhatsApp's own row still draws.
+            if (!rowBoundEmpty) {
+                rs.setInputShader("glyphs", BitmapShader(emptyGlyphs, Shader.TileMode.DECAL, Shader.TileMode.DECAL))
+                rowBoundEmpty = true
+                rowBoundGlyphs = null
+                rebuild = true
+            }
+        } else if (g !== rowBoundGlyphs || row.glyphsVersion != rowBoundVersion || rowBoundEmpty) {
+            rs.setInputShader("glyphs", BitmapShader(g, Shader.TileMode.DECAL, Shader.TileMode.DECAL))
+            rowBoundGlyphs = g
+            rowBoundVersion = row.glyphsVersion
+            rowBoundEmpty = false
+            rebuild = true
+        }
+        if (rowKeyChanged(w, h)) rebuild = true
+        if (rebuild) {
+            GlassShader.applyIosRowUniforms(rs, ios, row, w, h, resources.displayMetrics.density)
+            rowNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(rs, "content"))
+            rowEffectValid = true
+        }
+        rowNode.setPosition(0, 0, w, h)
+        val c = rowNode.beginRecording(w, h)
+        try {
+            capture.draw(c)
+        } finally {
+            rowNode.endRecording()
+        }
+        rc.drawRenderNode(rowNode)
+        return true
+    }
+
+    /** Whether any uniform the row program reads moved since the last rebuild. */
+    private fun rowKeyChanged(w: Int, h: Int): Boolean {
+        var changed = putKey(0, w.toFloat())
+        changed = putKey(1, h.toFloat()) or changed
+        changed = putKey(2, row.pill.left) or changed
+        changed = putKey(3, row.pill.top) or changed
+        changed = putKey(4, row.pill.right) or changed
+        changed = putKey(5, row.pill.bottom) or changed
+        changed = putKey(6, row.pillAmount) or changed
+        changed = putKey(7, row.glowX) or changed
+        changed = putKey(8, row.glowY) or changed
+        changed = putKey(9, row.glowOpacity) or changed
+        changed = putKey(10, if (row.holeShown) 1f else 0f) or changed
+        changed = putKey(11, row.hole.left) or changed
+        changed = putKey(12, row.hole.top) or changed
+        changed = putKey(13, row.hole.right) or changed
+        changed = putKey(14, row.hole.bottom) or changed
+        changed = putKey(15, row.selected.left) or changed
+        changed = putKey(16, row.selected.top) or changed
+        changed = putKey(17, row.selected.right) or changed
+        changed = putKey(18, row.selected.bottom) or changed
+        changed = putKey(19, if (row.parked) 1f else 0f) or changed
+        return changed
+    }
+
+    private fun putKey(i: Int, v: Float): Boolean {
+        if (rowKey[i] == v) return false
+        rowKey[i] = v
+        return true
+    }
+
+    /** One transparent pixel, bound while the row has no glyphs. */
+    private val emptyGlyphs: Bitmap by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
+
+    private val glowPaint = Paint()
+    private var glowSigma = -1f
+    private val glowMatrix = Matrix()
+
+    /** Without the row program the glow is a plain Gaussian gradient, as the library's BarGlow paints it. */
+    private fun drawIosGlow(canvas: Canvas) {
+        val a = row.glowOpacity
+        if (a <= 0f || width <= 0 || height <= 0) return
+        val sigma = IosRow.GLOW_SIGMA_DP * resources.displayMetrics.density
+        if (sigma != glowSigma) {
+            glowSigma = sigma
+            val colors = IntArray(GLOW_STOPS + 1)
+            val stops = FloatArray(GLOW_STOPS + 1)
+            for (i in 0..GLOW_STOPS) {
+                val s = i / GLOW_STOPS.toFloat()
+                val r = s * 3f
+                val alpha = if (i == GLOW_STOPS) 0f else exp(-r * r / 2f)
+                colors[i] = Color.argb((alpha * 255f).roundToInt(), 255, 255, 255)
+                stops[i] = s
+            }
+            glowPaint.shader = RadialGradient(0f, 0f, sigma * 3f, colors, stops, Shader.TileMode.CLAMP)
+        }
+        glowMatrix.setTranslate(row.glowX, row.glowY)
+        glowPaint.shader?.setLocalMatrix(glowMatrix)
+        glowPaint.alpha = (a * 255f).roundToInt().coerceIn(0, 255)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glowPaint)
+    }
+
+    /** Without the rim program the hairline is a stroke as wide as its band at the band's average, inset so the outline keeps all of it. */
+    private fun drawIosRimStroke(canvas: Canvas, ios: IosRecipe) {
+        val sw = IosFrost.rimBand(ios.rimMixWidth, ios.rimMixCut) * resources.displayMetrics.density
+        val a = IosFrost.rimAverage(ios.rimMix, ios.rimMixWidth, ios.rimMixCut) * materialize
+        if (sw <= 0f || a <= 0f) return
+        iosStrokePaint.strokeWidth = sw
+        iosStrokePaint.alpha = (a * 255f).roundToInt().coerceIn(0, 255)
+        val inset = sw / 2f
+        val r = (minOf(params.cornerRadius, minOf(width, height) / 2f) - inset).coerceAtLeast(0f)
+        canvas.drawRoundRect(inset, inset, width - inset, height - inset, r, r, iosStrokePaint)
+    }
+
     private fun deriveBevel(w: Int, h: Int) {
         val frac = params.bevelFraction
         if (frac <= 0f || w <= 0 || h <= 0) return
@@ -638,6 +839,11 @@ class GlassView @JvmOverloads constructor(
 
         private const val SIG_FIELDS = 8
 
+        /** The row program's uniforms as last applied: size, pill, glow, hole, selected cell, and whether it is parked. */
+        private const val ROW_KEY_SIZE = 20
+
+        private const val GLOW_STOPS = 8
+
         const val APPEAR_MS = 220L
 
         /** A view's window wallpaper record, for the rim pass; the hook sets it once, so the engine never imports the hook. */
@@ -649,6 +855,34 @@ class GlassView @JvmOverloads constructor(
 
         // drawRenderNode needs a RecordingCanvas; on a software canvas degrade to tint instead of crashing.
         val recording = canvas as? RecordingCanvas
+        // iOS style carries its own tone and rim, so none of the light, clarity or stroke passes run.
+        if (recording != null && capture.iosReady) {
+            var hasRow = false
+            var drewRow = false
+            // Guarded: the row reads WhatsApp's own views, and a throw in onDraw takes every frame down; the bar then draws alone.
+            if (!rowBroken) {
+                try {
+                    hasRow = iosRow?.invoke(row) == true
+                    drewRow = hasRow && capture.iosActive && drawIosRow(recording)
+                } catch (t: Throwable) {
+                    // Latched: a row that threw once stays off, and WhatsApp's own tabs show.
+                    rowBroken = true
+                    hasRow = false
+                    drewRow = false
+                    Log.w("WaThemer.GlassView", "tab row threw, the bar draws alone", t)
+                }
+            }
+            // Read by the next capture: the held look rebuilds the glass, which runs in pre-draw.
+            capture.iosLight = if (hasRow) row.light else 0f
+            iosRowDrawn = drewRow
+            iosGlyphsDrawn = drewRow && row.glyphs != null
+            if (!iosRowDrawn) {
+                capture.draw(recording)
+                if (hasRow) drawIosGlow(canvas)
+            }
+            if (capture.iosActive) drawIosRim(canvas)
+            return
+        }
         if (recording != null) {
             capture.draw(recording)
             drawClarity(canvas)

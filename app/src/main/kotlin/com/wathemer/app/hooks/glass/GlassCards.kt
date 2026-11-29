@@ -1,5 +1,5 @@
 // The cards: a rounded pane behind each list page, sized to the list or its rows' ink, plus the folder header.
-// Every edge is re-derived each pass from the live views; only WhatsApp's chrome clearance is captured, once.
+// Every edge is re-derived each pass from the live views; only WhatsApp's own paddings are captured, once each.
 package com.wathemer.app.hooks.glass
 
 import android.graphics.Canvas
@@ -14,8 +14,10 @@ import android.view.ViewTreeObserver
 import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.Space
 import android.widget.TextView
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.hooks.WaIds
@@ -98,6 +100,7 @@ internal fun injectListPanel(page: ChatsPage) {
             maxDisplacePx = parent.dp(DISPLACE_DP)
             fresnelStrength = 0.5f
             tintColor = glassTintColor
+            ios = iosGlassFor(parent)
         }
     }
     // Zero-sized until syncListCard measures; plain MarginLayoutParams keeps out a compile-time coordinatorlayout dependency.
@@ -124,6 +127,7 @@ internal fun newCardGlass(parent: ViewGroup): GlassView = GlassView(parent.conte
         maxDisplacePx = parent.dp(DISPLACE_DP)
         fresnelStrength = 0.5f
         tintColor = glassTintColor
+        ios = iosGlassFor(parent)
     }
 }
 
@@ -167,6 +171,49 @@ internal fun injectUpdatesCard(host: ViewGroup) {
 private fun cardBottomFor(host: View, inset: Int, rest: Int, side: Int): Int =
     if (IMMERSIVE_NAV && inset > 0) host.height - side else rest
 
+/** Lowest ink under [v] in its own pixels, read from layout so a row sliding into place cannot skew it; MIN_VALUE when nothing inks. */
+private fun inkBottomIn(v: View, depth: Int): Int {
+    if (v.visibility == View.GONE || v.width <= 0 || v.height <= 0) return Int.MIN_VALUE
+    val group = v as? ViewGroup
+    var low = Int.MIN_VALUE
+    if (group != null && depth < 6 && group.childCount > 0) {
+        for (i in 0 until group.childCount) {
+            val c = group.getChildAt(i)
+            val b = inkBottomIn(c, depth + 1)
+            if (b != Int.MIN_VALUE) low = maxOf(low, c.top + b)
+        }
+        if (!paintsSomething(v)) return low
+    }
+    if (group == null && (v.javaClass === View::class.java || v is Space) && !paintsSomething(v) && v.foreground == null) return low
+    return maxOf(low, v.height)
+}
+
+/** Where a short list's card should end, in the list's own pixels: its lowest ink plus the pad; -1 while the list scrolls or holds nothing, so the card keeps its box. */
+private fun fitBottomIn(list: View, pad: Int): Int {
+    val g = list as? ViewGroup ?: return -1
+    var reach = Int.MIN_VALUE
+    for (i in 0 until g.childCount) reach = maxOf(reach, g.getChildAt(i).bottom)
+    // Rows running into the bottom padding mean the list scrolls, which spares every long list the scroll queries.
+    if (reach == Int.MIN_VALUE || reach > g.height - g.paddingBottom) return -1
+    if (g.canScrollVertically(-1) || g.canScrollVertically(1)) return -1
+    var low = Int.MIN_VALUE
+    for (i in 0 until g.childCount) {
+        val c = g.getChildAt(i)
+        val b = inkBottomIn(c, 1)
+        if (b != Int.MIN_VALUE) low = maxOf(low, c.top + b)
+    }
+    return if (low == Int.MIN_VALUE) -1 else low + pad
+}
+
+/** A short list's card bottom: under its rows, or [full] when they reach the resting edge [rest] (a floating nav then keeps the card under it) or would leave a sliver. */
+private fun fitCardBottom(fit: Int, listTop: Int, top: Int, rest: Int, full: Int, gap: Int, radius: Float): Int {
+    if (fit < 0) return full
+    val hug = listTop + fit
+    if (hug - top < 2 * radius) return full
+    if (full > rest && hug > rest - gap) return full
+    return minOf(hug, full)
+}
+
 /** Title clearance matches the Chats title's, the header's height plus its small gap, and every clip edge comes from the list's own padding box. */
 internal fun syncUpdatesCard() {
     val host = updatesHostRef?.get() ?: return
@@ -200,10 +247,12 @@ internal fun syncUpdatesCard() {
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
-    val cardBottom = cardBottomFor(host, inset, bottom, side)
+    val pad = (CARD_CONTENT_PAD_DP * d).toInt()
+    val cardBottom = fitCardBottom(
+        fitBottomIn(list, pad), list.top, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
+    )
 
     // Padding first, because the clip below reads it.
-    val pad = (CARD_CONTENT_PAD_DP * d).toInt()
     val padBottom = host.height - bottom + pad
     if (list.paddingLeft != side + pad || list.paddingTop != top + pad ||
         list.paddingRight != side + pad || list.paddingBottom != padBottom
@@ -291,7 +340,9 @@ internal fun syncListCard(page: ChatsPage) {
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
-    val cardBottom = cardBottomFor(host, inset, bottom, side)
+    val cardBottom = fitCardBottom(
+        fitBottomIn(list, pad), listTop, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
+    )
 
     val lp = glass.layoutParams as? ViewGroup.MarginLayoutParams ?: return
     if (lp.width != right - side || lp.height != cardBottom - top ||
@@ -455,6 +506,8 @@ private fun collectInk(v: View, depth: Int) {
         for (i in 0 until group.childCount) collectInk(group.getChildAt(i), depth + 1)
         if (!paintsSomething(v)) return
     }
+    // A spacer paints nothing; counted, it holds the card open over empty space and hides a page's centring.
+    if (group == null && (v.javaClass === View::class.java || v is Space) && !paintsSomething(v) && v.foreground == null) return
     v.getLocationOnScreen(inkAt)
     inkUnion.union(inkAt[0], inkAt[1], inkAt[0] + v.width, inkAt[1] + v.height)
 }
@@ -586,6 +639,30 @@ private fun gridItemGap(grid: View, d: Float): Int {
     return if (best > 0) best else (3f * d).toInt()
 }
 
+private val pickerInsetTag = tagKey("wathemer-picker-inset")
+
+/** The attach sheet's photo grid runs to the screen's edges; inset by the card margin and its own spacing, it sits inside the sheet's glass. */
+internal fun insetPickerGrid(grid: View) {
+    if (grid.getTag(pickerInsetTag) != null) return
+    grid.setTag(pickerInsetTag, true)
+    val apply = Runnable {
+        runCatching {
+            val mlp = grid.layoutParams as? ViewGroup.MarginLayoutParams ?: return@runCatching
+            val d = grid.resources.displayMetrics.density
+            val want = (CARD_INSET_DP * d).toInt() + gridItemGap(grid, d)
+            if (mlp.leftMargin != want || mlp.rightMargin != want) {
+                mlp.leftMargin = want
+                mlp.rightMargin = want
+                grid.layoutParams = mlp
+                logOnce("attach sheet grid inset by $want px")
+            }
+        }
+    }
+    // Posted: a margin written from the grid's own layout callback is dropped with that pass.
+    grid.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post(apply) }
+    grid.post(apply)
+}
+
 /** Stock scrolls the gallery header under the status bar; pinned so it stays readable. */
 private fun pinGalleryAppbar(host: ViewGroup, label: String) {
     val appbarId = host.resources.waId("appbar", host.context.packageName)
@@ -643,8 +720,16 @@ private fun isAppScroller(v: View): Boolean {
     return false
 }
 
-/** The page's main scroller: the first shown scrolling container of real height. */
+/** A picker keeps its list beside an empty-state scroller; the card follows the list, which stays hidden until contacts load. */
+private fun listBesideEmptyState(content: ViewGroup): View? {
+    val empty = content.findViewById<View>(android.R.id.empty) as? ScrollView ?: return null
+    val list = content.findViewById<View>(android.R.id.list) ?: return null
+    return list.takeIf { it.parent === empty.parent && (it is AbsListView || isAppScroller(it)) }
+}
+
+/** The page's main scroller: the first shown scrolling container of real height, or a picker's list. */
 internal fun findPageScroller(content: ViewGroup): View? {
+    listBesideEmptyState(content)?.let { return it }
     val queue = ArrayDeque<View>()
     queue.add(content)
     var depth = 0
@@ -686,6 +771,117 @@ private fun alignIconlessRows(v: View, gutter: Int, want: Int, depth: Int) {
             alignIconlessRows(row, gutter, want, depth + 1)
         }
     }
+}
+
+/** The list's own bottom padding, read before the floating nav's clearance is added to it. */
+private val navPadBaseTag = tagKey("wathemer-nav-pad-base")
+
+/** Per scroller: the unstretch state and the ink top it started from. */
+private val unstretchTag = tagKey("wathemer-unstretch")
+
+/** How far below its top short content must sit before the stretch counts as a gap rather than a margin. */
+private const val UNSTRETCH_MIN_DP = 32f
+
+private const val UNSTRETCH_TRIED = 1
+
+private const val UNSTRETCH_KEPT = 2
+
+private const val UNSTRETCH_DONE = 3
+
+/** Short content WhatsApp centres in a scroller stretched to the screen; true while the unstretched pass is pending. */
+private fun unstretchPage(list: View, r: Rect, inkTop: Int, inkBottom: Int): Boolean {
+    val g = list as? ViewGroup ?: return false
+    val d = g.resources.displayMetrics.density
+    val state = g.getTag(unstretchTag) as? IntArray
+    if (state != null) {
+        if (state[0] != UNSTRETCH_TRIED) return false
+        if (g.isLayoutRequested) return true
+        // Kept only when the content rose: a page that starts low by design gets its own layout back.
+        if (inkTop <= state[1] - (UNSTRETCH_MIN_DP * d / 2f).toInt()) {
+            state[0] = UNSTRETCH_KEPT
+            return false
+        }
+        state[0] = UNSTRETCH_DONE
+        setFillViewport(g, true)
+        return g.isLayoutRequested
+    }
+    if (g.childCount != 1 || !(g is ScrollView || isNestedScrollView(g))) return false
+    val child = g.getChildAt(0) ?: return false
+    val mb = (child.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+    // Stretched: the child ends where the viewport does, which is what fillViewport does to short content.
+    if (child.bottom + mb < g.height - g.paddingBottom - 1) return false
+    val topGap = inkTop - (r.top + child.top + child.paddingTop)
+    val bottomGap = (r.top + child.bottom - child.paddingBottom) - inkBottom
+    // A filling column holds the viewport's slack and can park it in one child; short content kept up top needs none.
+    if (topGap + 8f * d < bottomGap && bottomGap >= UNSTRETCH_MIN_DP * d) {
+        val column = fillingColumn(child)
+        // Wrapped but still filling, the column would centre, so the stretch goes first; a setter that fails leaves the page alone.
+        if (column != null && setFillViewport(g, false)) {
+            val lp = column.layoutParams
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            column.layoutParams = lp
+            // The content is already up top, so the next pass keeps this whatever it measures.
+            g.setTag(unstretchTag, intArrayOf(UNSTRETCH_TRIED, Int.MAX_VALUE))
+            logOnce("column page stopped filling (slack ${(bottomGap / d).toInt()} dp)")
+            return true
+        }
+    }
+    // Pushed down rather than spaced: a wide gap above, at least the one below give or take.
+    if (topGap < UNSTRETCH_MIN_DP * d || topGap + 8f * d < bottomGap) return false
+    if (g.isLayoutRequested) return false
+    // No layout asked means the scroller was not filling at all; nothing to undo.
+    if (!setFillViewport(g, false) || !g.isLayoutRequested) {
+        g.setTag(unstretchTag, intArrayOf(UNSTRETCH_DONE, 0))
+        return false
+    }
+    g.setTag(unstretchTag, intArrayOf(UNSTRETCH_TRIED, inkTop))
+    logOnce("unstretched ${g.javaClass.simpleName} (content sat ${(topGap / d).toInt()} dp low)")
+    return true
+}
+
+/** By name: WhatsApp's constraint layout lives in its own classloader. */
+private fun isConstraintLayout(v: View): Boolean {
+    var c: Class<*>? = v.javaClass
+    while (c != null) {
+        if (c.name == "androidx.constraintlayout.widget.ConstraintLayout") return true
+        c = c.superclass
+    }
+    return false
+}
+
+/** The settings column: the lone vertical LinearLayout of a constraint frame, asked to fill it, whose children all wrap and carry no weight. */
+private fun fillingColumn(frame: View): LinearLayout? {
+    if (frame !is ViewGroup || frame.childCount != 1 || !isConstraintLayout(frame)) return null
+    val column = frame.getChildAt(0) as? LinearLayout ?: return null
+    if (column.orientation != LinearLayout.VERTICAL) return null
+    if (column.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT) return null
+    // A vertical gravity, a weight or a child that fills mean the page uses the slack on purpose.
+    val vertical = column.gravity and Gravity.VERTICAL_GRAVITY_MASK
+    if (vertical != 0 && vertical != Gravity.TOP) return null
+    for (i in 0 until column.childCount) {
+        val lp = column.getChildAt(i)?.layoutParams as? LinearLayout.LayoutParams ?: continue
+        if (lp.weight > 0f || lp.height == ViewGroup.LayoutParams.MATCH_PARENT) return null
+    }
+    return column
+}
+
+/** By name: WhatsApp's androidx copy lives in its own classloader. */
+private fun isNestedScrollView(v: View): Boolean {
+    var c: Class<*>? = v.javaClass
+    while (c != null) {
+        if (c.name == "androidx.core.widget.NestedScrollView") return true
+        c = c.superclass
+    }
+    return false
+}
+
+/** The framework setter, or the androidx copy's by name; false when the copy has lost it. */
+private fun setFillViewport(g: ViewGroup, fill: Boolean): Boolean {
+    if (g is ScrollView) {
+        g.isFillViewport = fill
+        return true
+    }
+    return runCatching { XposedHelpers.callMethod(g, "setFillViewport", fill) }.isSuccess
 }
 
 /** Wraps the list itself, so an empty Starred or Broadcast page, whose list is GONE, gets no slab. */
@@ -741,18 +937,24 @@ private fun syncContentCard(list: View, label: String, frameCard: Boolean) {
     val inkTop = inkUnion.top - hostAt[1]
     val inkBottom = inkUnion.bottom - hostAt[1]
 
-    // A scrollable page takes the viewport box: an ink-tied top cannot be the clip, and ink chased through padding is a runaway recurrence.
-    // Short content keeps the hug; nothing scrolls, so nothing can leak.
+    // A scrollable page takes the viewport box: an ink-tied edge cannot be the clip, and ink chased through padding is a runaway recurrence.
+    // Short content hugs its ink at the bottom only; nothing scrolls, so nothing can leak.
     val scrollable = list.canScrollVertically(1) || list.canScrollVertically(-1)
+    if (!frameCard && !scrollable && unstretchPage(list, r, inkTop, inkBottom)) return
+    // The You tab's settings share the home window with the floating nav, so they end above it as the tab cards do.
+    val navInset = if (!frameCard && navContainerIdPin != 0 &&
+        host.rootView?.findViewById<View>(navContainerIdPin) != null
+    ) bottomInset else 0
     // The frame card wraps AROUND the inset frame; the list card sits INSIDE the full-width box.
     val l = if (frameCard) r.left - frameGap else r.left + side
     val right = if (frameCard) r.right + frameGap else r.right - side
-    val t = when {
-        frameCard -> maxOf(gap, r.top - frameGap)
-        scrollable -> r.top + gap
-        else -> maxOf(r.top + gap, inkTop - pad)
+    // Every list card starts under the header: hugging the first ink leaves bare wallpaper above a section header.
+    val t = if (frameCard) maxOf(gap, r.top - frameGap) else r.top + gap
+    val full = when {
+        frameCard -> r.bottom + frameGap
+        navInset > 0 && IMMERSIVE_NAV -> r.bottom - side
+        else -> r.bottom - gap - navInset
     }
-    val full = if (frameCard) r.bottom + frameGap else r.bottom - gap
     var bottom = when {
         frameCard && scrollable -> full
         frameCard -> inkBottom + frameGap
@@ -765,14 +967,22 @@ private fun syncContentCard(list: View, label: String, frameCard: Boolean) {
     if (frameCard) bottom = minOf(bottom, host.height - gap)
     if (right - l < gap || bottom - t < gap) return
 
-    // Rows inset on three sides; not the bottom, where padding would chase the card, nor a frame-carded grid, where it doubled the sticky headers.
+    // Rows inset on three sides; never a frame-carded grid, where it doubled the sticky headers.
+    // The bottom only ever clears the floating nav, a constant on WhatsApp's own value; tied to the card it would chase it.
+    val padBottom = if (navInset > 0) {
+        val base = list.getTag(navPadBaseTag) as? Int
+            ?: list.paddingBottom.also { list.setTag(navPadBaseTag, it) }
+        base + navInset + gap + pad
+    } else {
+        list.paddingBottom
+    }
     if (!frameCard &&
         (list.paddingLeft != side + pad || list.paddingTop != gap + pad ||
-            list.paddingRight != side + pad)
+            list.paddingRight != side + pad || list.paddingBottom != padBottom)
     ) {
         // Before the mutation: growing paddingTop leaves the list scrolled by what was added.
         val wasAtTop = !list.canScrollVertically(-1)
-        list.setPadding(side + pad, gap + pad, side + pad, list.paddingBottom)
+        list.setPadding(side + pad, gap + pad, side + pad, padBottom)
         if (wasAtTop) repinToTop(list)
     }
     if (!frameCard) runCatching {
@@ -891,6 +1101,74 @@ private fun syncBlockCard(block: View, label: String) {
         glass.layoutParams = lp
         XposedBridge.log("[$TAG] $label panel $l,$t-$right,$bottom")
     }
+}
+
+// ── Group permissions' choice screens ──────────────────────────────────────────────
+// Fragments added to id/content after the page; the wallpaper clears their fill, so the page would show through.
+private val permissionsScreenTag = tagKey("wathemer-permissions-screen")
+
+/** A choice screen's arrival: the page under it is hidden while it is up, and a carded page's card is raised for the screen's own list. */
+internal fun dressPermissionsScreen(sections: View) {
+    var root: View = sections
+    var hops = 0
+    while ((root.parent as? View)?.id != android.R.id.content) {
+        root = root.parent as? View ?: return
+        if (++hops > 8) return
+    }
+    val host = root.parent as? ViewGroup ?: return
+    if (root.getTag(permissionsScreenTag) != null) return
+    root.setTag(permissionsScreenTag, true)
+    var up: View? = sections.parent as? View
+    var steps = 0
+    while (up != null && up !is ScrollView && steps < 4) {
+        up = up.parent as? View
+        steps++
+    }
+    val list = up as? ScrollView
+    val hidden = ArrayList<View>()
+    val raise = Runnable {
+        runCatching {
+            val at = host.indexOfChild(root)
+            if (at < 0 || !root.isAttachedToWindow) return@runCatching
+            var carded = false
+            for (i in 0 until at) if (host.getChildAt(i) is GlassView) carded = true
+            // The band and capsule come from the first toolbar in the window, which has to be a shown one.
+            if (carded) runCatching { ensureFolderHeader(host, "permissions screen") }
+            for (i in 0 until at) {
+                val c = host.getChildAt(i) ?: continue
+                if (c is GlassView || c.visibility != View.VISIBLE) continue
+                c.visibility = View.INVISIBLE
+                hidden.add(c)
+            }
+            if (carded && list != null) injectContentCard(list, "permissions screen")
+            host.requestLayout()
+            XposedBridge.log("[$TAG] permissions screen over ${hidden.size} page view(s), card=${carded && list != null}")
+        }.onFailure { XposedBridge.log("[$TAG] permissions screen threw: $it") }
+    }
+    root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            v.post(raise)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            runCatching {
+                for (c in hidden) if (c.visibility == View.INVISIBLE) c.visibility = View.VISIBLE
+                hidden.clear()
+                // INVISIBLE to VISIBLE asks for no layout, and the page's card waits for one.
+                host.requestLayout()
+                // Never in this callback: it runs inside the root's removal, which holds an index into the child list.
+                host.post {
+                    runCatching {
+                        list?.let { l ->
+                            l.setTag(contentCardTag, null)
+                            contentCards.remove(l)?.get()?.let { card -> if (card.parent === host) host.removeView(card) }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    sections.post(raise)
 }
 
 private val repinTag = tagKey("wathemer-repin")
@@ -1157,9 +1435,11 @@ private fun syncPageCard(card: PageCard) {
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
-    val cardBottom = cardBottomFor(host, inset, bottom, side)
-
     val pad = (CARD_CONTENT_PAD_DP * d).toInt()
+    val cardBottom = fitCardBottom(
+        fitBottomIn(list, pad), list.top, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
+    )
+
     val wasAtTop = !list.canScrollVertically(-1)
     if (list.paddingLeft != side + pad || list.paddingTop != top + pad ||
         list.paddingRight != side + pad || list.paddingBottom != host.height - bottom + pad
@@ -1232,12 +1512,14 @@ internal fun syncChannelCard() {
 
     // Top follows the list, not the host: on Explore the appbar is the list's sibling, and list.top cannot be moved by scrolling.
     val top = list.top + gap
-    val bottom = host.height - gap
+    val rest = host.height - gap
     val right = host.width - side
-    if (bottom - top < gap || right - side < gap) return
+    if (rest - top < gap || right - side < gap) return
 
     // Every padding edge must stay invariant under the collapse, or setPadding fires a requestLayout per frame from pre-draw.
     val pad = (CARD_CONTENT_PAD_DP * d).toInt()
+    // A short list ends its card under its last row, and the collapse moves list and card together.
+    val bottom = fitCardBottom(fitBottomIn(list, pad), list.top, top, rest, rest, gap, CARD_RADIUS_DP * d)
     val padL = (side - list.left).coerceAtLeast(0) + pad
     val padR = (list.left + list.width - right).coerceAtLeast(0) + pad
     if (list.paddingLeft != padL || list.paddingTop != gap + pad ||
@@ -1292,8 +1574,16 @@ private val folderHeaderAt = IntArray(2)
 
 private val folderHeaderAbrAt = IntArray(2)
 
+/** Whether [v] is in the home screen's window, whose header the home hooks dress themselves. */
+internal fun inHomeWindow(v: View): Boolean {
+    val home = contentRef?.get() ?: return false
+    return home.isAttachedToWindow && home.rootView === v.rootView
+}
+
 /** Solid over the status bar and toolbar, as on the chat screen, with a capsule under the toolbar's content. */
-private fun ensureFolderHeader(anchor: View, label: String) {
+internal fun ensureFolderHeader(anchor: View, label: String) {
+    // The You tab hosts Settings inside the home screen, where a band would sit over every tab until a restart.
+    if (inHomeWindow(anchor)) return
     val root = anchor.rootView ?: return
     val content = root.findViewById<ViewGroup>(android.R.id.content) ?: return
     val under = wallpaperUnderlay(content)
@@ -1382,6 +1672,7 @@ private fun ensureFolderHeader(anchor: View, label: String) {
     }
     // The remainder of the tint budget; band plus capsule sum to TINT_ALPHA exactly, including 0.
     cap.params.tintColor = glassTint((TINT_ALPHA - convBandAlpha()).coerceAtLeast(0))
+    cap.params.ios = iosGlassFor(abr)
     val inset = (CONV_PILL_INSET_DP * abr.resources.displayMetrics.density).toInt()
     val trim = abr.dp(BAR_PANE_TRIM_DP).toInt()
     val l = folderHeaderAt[0] - folderHeaderAbrAt[0] + inset

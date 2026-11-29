@@ -124,8 +124,8 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
             place = if (bmp != null) placement() else null
             t = tint()
             d = dim()
-            // The sharp source for the rim, once per draw; the record is the window's own.
-            rec = if (params.detail > 0f) GlassView.wallpaperRecordFor?.invoke(host) else null
+            // The sharp source for the rim, and iOS style's second copy, once per draw; the record is the window's own.
+            rec = if (params.detail > 0f || params.ios != null) GlassView.wallpaperRecordFor?.invoke(host) else null
         } catch (e: Throwable) {
             if (!loggedThrow) {
                 loggedThrow = true
@@ -171,6 +171,7 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
                     // The copy folded its dim, so the sharp tap takes the same; an unfolded copy dims both later in the program.
                     sharpDim = if (rec != null && rec.bubbleDimFolded) rec.dimAlpha / 255f else 0f,
                     mask = shown.refAt(i) as? MaskRef,
+                    rec = rec,
                 )
             }.onFailure {
                 if (!loggedThrow) {

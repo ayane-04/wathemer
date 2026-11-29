@@ -11,58 +11,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.wathemer.app.settings.components.RestartBar
-import com.wathemer.app.settings.nav.NavController
-import com.wathemer.app.settings.nav.Screen
 import com.wathemer.app.settings.nav.rememberNavController
+import com.wathemer.app.settings.pages.ChatRequest
+import com.wathemer.app.settings.pages.pendingChatRequest
+import com.wathemer.app.settings.pages.pendingThemeFile
 import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
 import com.wathemer.app.settings.prefs.FontLibrary
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.ServiceBridge
 import com.wathemer.app.settings.preview.ThemeSnapshotHost
-import com.wathemer.app.settings.screens.CategoryListScreen
-import com.wathemer.app.settings.screens.ChatBubbleShapesScreen
-import com.wathemer.app.settings.screens.ChatTickStylesScreen
-import com.wathemer.app.settings.screens.ChatRequest
-import com.wathemer.app.settings.screens.ChatScreen
-import com.wathemer.app.settings.screens.ChatWallpapersScreen
-import com.wathemer.app.settings.screens.ExtrasScreen
-import com.wathemer.app.settings.screens.GlobalColorsScreen
-import com.wathemer.app.settings.screens.GlobalColorsToolbarScreen
-import com.wathemer.app.settings.screens.GlobalColorsUnreadScreen
-import com.wathemer.app.settings.screens.HomescreenScreen
-import com.wathemer.app.settings.screens.LiquidGlassScreen
-import com.wathemer.app.settings.screens.StatusBarScreen
-import com.wathemer.app.settings.screens.StoreScreen
-import com.wathemer.app.settings.screens.ThemesScreen
-import com.wathemer.app.settings.screens.UpdatesScreen
-import com.wathemer.app.settings.screens.WallpaperScreen
-import com.wathemer.app.settings.screens.pendingChatRequest
-import com.wathemer.app.settings.screens.pendingThemeFile
+import com.wathemer.app.settings.tonal.TonalTheme
 import com.wathemer.app.store.StoreSession
+import java.io.File
 
 /** Hosts the settings UI over an in-memory nav stack; system back pops until the root, then Android closes the activity. */
 class MainActivity : ComponentActivity() {
@@ -76,6 +38,8 @@ class MainActivity : ComponentActivity() {
         armCropInsetFix()
         // Wired before the store opens: the reconcile and the migrations below are writes WhatsApp has not seen either.
         PendingRestart.load(this)
+        // Read before the reconcile writes the marker: no marker means a first launch, which never shows the What moved card.
+        UiFlags.load(this, File(filesDir, "install.marker").exists())
         Prefs.onWrite = { PendingRestart.mark(applicationContext) }
         val prefs = Prefs.open(this, ServiceBridge.awaitPrefs())
         openPrefs = prefs
@@ -136,13 +100,11 @@ class MainActivity : ComponentActivity() {
             takeThemeFile(intent)
         }
         setContent {
-            WaThemerTheme {
+            TonalTheme {
                 ThemeSnapshotHost(prefs) {
                     val nav = rememberNavController()
                     BackHandler(enabled = nav.canPop()) { nav.pop() }
-                    AppRoot(nav, prefs) { msg ->
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    }
+                    TonalRoot(nav, prefs, importWarn)
                 }
             }
         }
@@ -219,104 +181,5 @@ private fun ComponentActivity.armCropInsetFix() {
     })
 }
 
-/** Read by AppRoot; set once at launch, before setContent, so no state plumbing is needed. */
+/** Set once at launch, before setContent, so the root takes it as a plain value. */
 private var importWarn = false
-
-@Composable
-private fun AppRoot(nav: NavController, prefs: Prefs, onMessage: (String) -> Unit) {
-    val banner = !prefs.moduleStoreActive || importWarn
-    // A hand-off from WhatsApp replaces the stack; landing on top of wherever the user last was leaves back walking through it.
-    val pending by pendingChatRequest
-    val restartPending by PendingRestart.pending
-    LaunchedEffect(pending) {
-        if (pending != null && nav.current != Screen.ChatWallpapers) {
-            nav.replaceAll(listOf(Screen.CategoryList, Screen.Wallpaper, Screen.ChatWallpapers))
-        }
-    }
-    val pendingTheme by pendingThemeFile
-    LaunchedEffect(pendingTheme) {
-        if (pendingTheme != null && nav.current != Screen.Themes) nav.replaceAll(listOf(Screen.CategoryList, Screen.Themes))
-    }
-    // Padded here, not on the banner: the screens' Scaffolds subtract an inset an ancestor took, so the banner clears the clock and the title follows it.
-    Column(modifier = Modifier.fillMaxSize().then(if (banner) Modifier.statusBarsPadding() else Modifier)) {
-        // Standing banner, never a toast: with the module inactive every control silently changes nothing.
-        if (!prefs.moduleStoreActive) {
-            Text(
-                text = "WaThemer isn't active. Enable it in LSPosed with WhatsApp or WhatsApp Business in its scope, then reopen the app.",
-                color = Color(0xFF1A1207),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFFFC46B))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
-        // The one case the store starts over: an update skipped the export build, or the snapshot could not be read or written.
-        if (importWarn && prefs.moduleStoreActive) {
-            Text(
-                text = "Settings couldn't be carried over. If you came from 0.9.4 or later, reinstall that version, open it once, then update again.",
-                color = Color(0xFF1A1207),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFFFC46B))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
-        // While the bar shows it owns the bottom inset, so the screens' Scaffolds must not pad for it too.
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .then(
-                    if (restartPending) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                    else Modifier,
-                ),
-        ) {
-            ScreenSwitch(nav, prefs, onMessage)
-        }
-        RestartBar(onMessage = onMessage)
-    }
-}
-
-@Composable
-private fun ScreenSwitch(nav: NavController, prefs: Prefs, onMessage: (String) -> Unit) {
-    when (nav.current) {
-        Screen.CategoryList        -> CategoryListScreen(nav, prefs, onMessage)
-
-        Screen.GlobalColors        -> GlobalColorsScreen(nav, prefs, onMessage)
-        Screen.GlobalColorsUnread  -> GlobalColorsUnreadScreen(nav, prefs)
-        Screen.GlobalColorsToolbar -> GlobalColorsToolbarScreen(nav, prefs)
-        Screen.StatusBar           -> StatusBarScreen(nav, prefs)
-
-        Screen.Wallpaper           -> WallpaperScreen(nav, prefs)
-        Screen.LiquidGlass         -> LiquidGlassScreen(nav, prefs)
-        Screen.ChatWallpapers      -> ChatWallpapersScreen(nav, prefs, onMessage)
-
-        Screen.Homescreen          -> HomescreenScreen(nav, prefs)
-        Screen.Chat                -> ChatScreen(nav, prefs)
-        Screen.ChatBubbleShapes   -> ChatBubbleShapesScreen(nav, prefs)
-        Screen.ChatTickStyles     -> ChatTickStylesScreen(nav, prefs)
-
-        Screen.Extras              -> ExtrasScreen(nav, prefs, onMessage)
-        Screen.Themes              -> ThemesScreen(nav, prefs, onMessage)
-        Screen.ThemeStore          -> StoreScreen(nav, prefs, onMessage)
-        Screen.Updates             -> UpdatesScreen(nav, prefs, onMessage)
-    }
-}
-
-@Composable
-private fun WaThemerTheme(content: @Composable () -> Unit) {
-    // Settings-UI dressing is fixed Coral, separate from the user's WhatsApp tokens.
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFFC95548),
-            background = Color(0xFF0A0A0A),
-            surface = Color(0xFF141414),
-            onPrimary = Color(0xFF0A0A0A),
-            onBackground = Color(0xFFFFFFFF),
-            onSurface = Color(0xFFFFFFFF),
-        ),
-        content = content,
-    )
-}

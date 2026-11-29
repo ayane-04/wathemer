@@ -4,13 +4,19 @@ package com.wathemer.app.hooks.glass
 
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewPropertyAnimator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.GlassView
+import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.hooks.WaIds
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -52,11 +58,14 @@ internal fun glassChatFab(fab: View, label: String) {
             maxDisplacePx = host.dp(DISPLACE_DP)
             fresnelStrength = 0.5f
             tintColor = glassTintColor
+            ios = iosGlassFor(host)
         }
     }
     host.addView(glass, 0, FrameLayout.LayoutParams(0, 0))
     val sync = Runnable {
         if (d.width <= 0 || d.height <= 0) return@Runnable
+        // Re-read each pass: a chat keeps its panes when WhatsApp turns light or dark.
+        glass.params.ios = iosGlassFor(host)
         host.rootView?.findViewById<View>(android.R.id.list)?.let { l ->
             // Resolve, don't remember: the list can be replaced under the pane; an ancestor is refused per capture.
             if (glass.backdrop !== l) glass.backdrop = l
@@ -131,6 +140,10 @@ internal fun injectNavGlass() {
     if (navGlassRef?.get()?.parent === parent) {
         // Re-bind even when present: floatNav re-runs per nav recreation and the pane would stay tied to the old one (see [injectSearchPanel]).
         navGlassRef?.get()?.let { pane -> navHostRef?.get()?.let { bindPane(pane, it, "nav pill") } }
+        navShadowRef?.get()?.let { s -> navHostRef?.get()?.let { bindPane(s, it, "nav shadow") } }
+        if (IOS_STYLE) runCatching { GlassNavLens.attachBand(parent) }
+            .onFailure { XposedBridge.log("[$TAG] nav lens band threw: $it") }
+        if (IOS_STYLE) (navGlassRef?.get() as? GlassView)?.let { pane -> runCatching { GlassNavRow.attach(pane) } }
         return
     }
 
@@ -153,6 +166,8 @@ internal fun injectNavGlass() {
             tintColor = glassTintColor
             // Under Immersive Navbar it sits over the card as a dialog sits over content, so it takes the dialogs' recipe.
             if (IMMERSIVE_NAV) overGlass(parent)
+            // iOS style: Apple's tab bar glass, light or dark with WhatsApp.
+            if (IOS_STYLE) ios = if (isNight(parent)) IosRecipe.TAB_BAR_DARK else IosRecipe.TAB_BAR_LIGHT
         }
     }
     val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, h).apply {
@@ -163,9 +178,101 @@ internal fun injectNavGlass() {
     }
     parent.addView(glass, parent.indexOfChild(backdrop) + 1, lp)
     navGlassRef = WeakReference(glass)
+    if (IOS_STYLE) runCatching { injectIosBarShadow(parent, glass, side, h, lift) }
+        .onFailure { XposedBridge.log("[$TAG] nav shadow threw: $it") }
+    // The held lens: a band over the whole Activity, so it draws above the tabs it magnifies.
+    if (IOS_STYLE) runCatching { GlassNavLens.attachBand(parent) }
+        .onFailure { XposedBridge.log("[$TAG] nav lens band threw: $it") }
+    // The tab row on the bar's own glass: the pill, the lens's light and the vibrant tabs.
+    if (IOS_STYLE) runCatching { GlassNavRow.attach(glass) }
+        .onFailure { XposedBridge.log("[$TAG] nav row threw: $it") }
     // Bound to the nav container, not the parent: id/content stays on screen during search, which stranded this pane.
     navHostRef?.get()?.let { bindPane(glass, it, "nav pill") }
     XposedBridge.log("[$TAG] nav glass restored (h=$h side=$side lift=$lift, pill r=${h / 2})")
+}
+
+private var navShadowRef: WeakReference<View>? = null
+
+/** iOS style's swell on the bar's glass, its shadow and WhatsApp's own bar: [growX] and [growY] px a side, leaning [lean] px towards the lens; zeros put them back. */
+internal fun swellIosBar(growX: Float, growY: Float, lean: Float) {
+    val pane = navGlassRef?.get()
+    val w = pane?.width ?: 0
+    val h = pane?.height ?: 0
+    if (pane == null || w <= 0 || h <= 0) {
+        swellWhatsAppBar(1f, 1f, 0f)
+        return
+    }
+    val sx = 1f + 2f * growX / w
+    val sy = 1f + 2f * growY / h
+    swellView(pane, sx, sy, lean)
+    navShadowRef?.get()?.let { swellView(it, sx, sy, lean) }
+    swellWhatsAppBar(sx, sy, lean)
+}
+
+private var swelledBarRef: WeakReference<View>? = null
+private var barRestScaleX = 1f
+private var barRestScaleY = 1f
+private var barRestTx = 0f
+
+/** WhatsApp's bar takes the same swell, so its badges and photo icons grow with the glass; its own values come back at rest. */
+private fun swellWhatsAppBar(sx: Float, sy: Float, lean: Float) {
+    val swelled = swelledBarRef?.get()
+    if (sx == 1f && sy == 1f && lean == 0f) {
+        if (swelled != null) swellView(swelled, barRestScaleX, barRestScaleY, barRestTx)
+        swelledBarRef = null
+        return
+    }
+    val bar = navBarRef?.get() ?: return
+    if (swelled !== bar) {
+        if (swelled != null) swellView(swelled, barRestScaleX, barRestScaleY, barRestTx)
+        barRestScaleX = bar.scaleX
+        barRestScaleY = bar.scaleY
+        barRestTx = bar.translationX
+        swelledBarRef = WeakReference(bar)
+    }
+    swellView(bar, barRestScaleX * sx, barRestScaleY * sy, barRestTx + lean)
+}
+
+private fun swellView(v: View, sx: Float, sy: Float, tx: Float) {
+    if (v.scaleX != sx) v.scaleX = sx
+    if (v.scaleY != sy) v.scaleY = sy
+    if (v.translationX != tx) v.translationX = tx
+}
+
+/** Apple's tab bar shadow: soft, dropped below the bar and never above it. */
+private const val IOS_BAR_SHADOW_DROP_DP = 8f
+
+private const val IOS_BAR_SHADOW_SIGMA_DP = 16.9f
+
+private const val IOS_BAR_SHADOW_ARGB = 0x12000000
+
+/** iOS style: a blurred capsule under the nav pane, padded so the blur is not cut at the view's bounds. */
+private fun injectIosBarShadow(parent: ViewGroup, glass: View, side: Int, h: Int, lift: Int) {
+    val d = parent.resources.displayMetrics.density
+    val sigma = IOS_BAR_SHADOW_SIGMA_DP * d
+    val pad = (sigma * 3f).toInt()
+    val shadow = View(parent.context).apply {
+        background = InsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = h / 2f
+                setColor(IOS_BAR_SHADOW_ARGB)
+            },
+            pad,
+        )
+        // HWUI's radius for a Gaussian sigma.
+        val r = ((sigma - 0.5f) / 0.57735f).coerceAtLeast(1f)
+        setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, h + 2 * pad).apply {
+        leftMargin = side - pad
+        rightMargin = side - pad
+        bottomMargin = lift - (IOS_BAR_SHADOW_DROP_DP * d).toInt() - pad
+        gravity = Gravity.BOTTOM
+    }
+    parent.addView(shadow, parent.indexOfChild(glass), lp)
+    navShadowRef = WeakReference(shadow)
+    navHostRef?.get()?.let { bindPane(shadow, it, "nav shadow") }
 }
 
 /** Lift the FABs clear of the pill with ONE group shift from the lowest button; per-button clamping collapsed them onto each other. */
@@ -281,13 +388,40 @@ internal fun glassPageFab(v: View) {
     syncPageFabPane(v)
 }
 
-/** [syncFabPane] outside the home window: the pane joins the fab's own parent and rides its bounds. */
-private fun syncPageFabPane(fab: View) {
-    val parent = fab.parent as? ViewGroup ?: return
-    val content = fab.rootView?.findViewById<ViewGroup>(android.R.id.content) ?: return
+private val attachFabFillTag = tagKey("wathemer-attach-fab-fill")
+
+private val attachFabRimTag = tagKey("wathemer-attach-fab-rim")
+
+/** The sheet's gallery button keeps its own shape, glyph, ripple and show and hide; only its fill goes see-through, and its rim rides the foreground. */
+internal fun glassAttachFab(v: View) {
+    ensureWdsFabFields(v)
+    flattenFab(v)
+    val f = wdsFabTintField ?: return
+    val fill = v.getTag(attachFabFillTag) as? ColorStateList
+        ?: ColorStateList.valueOf(overPhotosFill(v)).also { v.setTag(attachFabFillTag, it) }
+    // setWdsFabStyle rebuilds the field after attach; the identity check keeps this every-layout re-apply cheap.
+    if (runCatching { f.get(v) }.getOrNull() !== fill) {
+        runCatching { f.set(v, fill) }
+        v.backgroundTintList = fill
+        logOnce("attach fab glassed (${v.width}x${v.height})")
+    }
+    if (v.getTag(attachFabRimTag) == null) {
+        v.setTag(attachFabRimTag, true)
+        v.foreground = FrostDrawable(
+            v, null, v.dp(FAB_RADIUS_DP), 0,
+            strokeWidth = chipRimWidth(v), strokeColor = chipRim(v),
+            ignorePadding = true,
+        )
+    }
+}
+
+/** [syncFabPane] outside the home window: the pane joins the fab's own parent and rides its bounds; false when nothing there can be its backdrop. */
+private fun syncPageFabPane(fab: View): Boolean {
+    val parent = fab.parent as? ViewGroup ?: return false
+    val content = fab.rootView?.findViewById<ViewGroup>(android.R.id.content) ?: return false
     var glass = pageFabPanes[fab]?.get()
     if (glass == null || glass.parent !== parent) {
-        val backdrop = backdropFor(fab, parent, wallpaperUnderlay(content)) ?: return
+        val backdrop = backdropFor(fab, parent, wallpaperUnderlay(content)) ?: return false
         glass = GlassView(parent.context).apply {
             this.backdrop = backdrop
             this.underlay = wallpaperUnderlay(content)
@@ -301,6 +435,7 @@ private fun syncPageFabPane(fab: View) {
                 maxDisplacePx = parent.dp(DISPLACE_DP)
                 fresnelStrength = 0.5f
                 tintColor = glassTint(FAB_ALPHA)
+                ios = iosGlassFor(parent)
             }
         }
         // Unconstrained in a ConstraintLayout parent: measured at the fab's size, placed by translation.
@@ -321,6 +456,7 @@ private fun syncPageFabPane(fab: View) {
     }
     if (glass.translationX != fab.left.toFloat()) glass.translationX = fab.left.toFloat()
     if (glass.translationY != fab.top.toFloat()) glass.translationY = fab.top.toFloat()
+    return true
 }
 
 private fun ensureWdsFabFields(v: View) {
@@ -366,6 +502,7 @@ private fun syncFabPane(fab: View) {
                 maxDisplacePx = content.dp(DISPLACE_DP)
                 fresnelStrength = 0.5f
                 tintColor = glassTint(FAB_ALPHA)
+                ios = iosGlassFor(content)
             }
         }
         // Immediately before the button, so the button's glyph keeps painting on top.
@@ -419,6 +556,8 @@ internal fun folderFab(fab: View, label: String) {
         }
         XposedBridge.log("[$TAG] $label fab cleared (${fab.width}x${fab.height})")
     }
+    // In the button's own parent, over the list, so the rows passing under it are what its glass shows.
+    if (syncPageFabPane(fab)) return
     var glass = fabGlass[fab]?.get()
     if (glass == null || glass.parent !== content) {
         glass = GlassView(content.context).apply {
@@ -433,6 +572,7 @@ internal fun folderFab(fab: View, label: String) {
                 fresnelStrength = 0.5f
                 tintColor = glassTint(FAB_ALPHA)
                 cornerRadius = content.dp(FAB_RADIUS_DP)
+                ios = iosGlassFor(content)
             }
         }
         content.addView(glass, 0, FrameLayout.LayoutParams(0, 0))

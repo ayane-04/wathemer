@@ -1,8 +1,8 @@
+// The colour picker: a bottom sheet over any colour row, and the hex dialog its compare pill opens.
 package com.wathemer.app.settings.picker
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,15 +11,17 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,46 +32,58 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import com.wathemer.app.settings.components.CloseIcon
-import com.wathemer.app.settings.components.Palette
-import com.wathemer.app.settings.components.luminance
+import com.wathemer.app.settings.tonal.DialogButtons
+import com.wathemer.app.settings.tonal.DialogTextButton
+import com.wathemer.app.settings.tonal.TonalColors
+import com.wathemer.app.settings.tonal.TonalDialog
+import com.wathemer.app.settings.tonal.TonalDims
+import com.wathemer.app.settings.tonal.TonalType
 import com.wathemer.app.util.HexColor
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** Colour picker bottom sheet. State is local; [onApply] fires only on Apply, Cancel discards. */
@@ -83,395 +97,365 @@ fun ColorPickerSheet(
     onApply: (Int) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val rule = Palette.RuleStrong
-    val fgMuted = Palette.FgMuted
-
-    val initHsv = remember(initialColor) { argbToHsv(initialColor) }
-    var hue by remember { mutableFloatStateOf(initHsv[0]) }
-    var sat by remember { mutableFloatStateOf(initHsv[1]) }
-    var value by remember { mutableFloatStateOf(initHsv[2]) }
-    var alphaFraction by remember { mutableFloatStateOf(AndroidColor.alpha(initialColor) / 255f) }
-
-    /** Exact ARGB the user stated: HSV does not round-trip every 8-bit triple, so prefer this until an HSV control calls [clearExact]. */
-    var exactArgb by remember(initialColor) { mutableStateOf<Int?>(null) }
-    val clearExact = { exactArgb = null }
-
-    val currentArgb by remember {
-        derivedStateOf { exactArgb ?: hsvToArgb(hue, sat, value, alphaFraction) }
-    }
-    val currentColor = Color(currentArgb)
-    val pureHueColor = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+    val state = rememberPickerState(initialColor)
+    // The sheet leaves a strip of scrim above it however tall the body gets.
+    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * TonalDims.SheetMaxFraction
+    // A dialog, not inline editing: the IME buries or squashes the sheet, and the window manager lifts a dialog clear of it.
+    var editing by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Palette.Surface,
-        contentColor = Palette.Fg,
+        shape = RoundedCornerShape(topStart = TonalDims.SheetRadius, topEnd = TonalDims.SheetRadius),
+        containerColor = TonalColors.Raised,
+        contentColor = TonalColors.Fg,
+        tonalElevation = 0.dp,
+        scrimColor = TonalColors.Scrim,
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        // Scrolls: the square SV area alone is as tall as the sheet is wide, so the body can outgrow the screen.
+        ColorPickerContent(
+            title = title,
+            state = state,
+            recents = recents,
+            onHex = { editing = true },
+            onApply = { onApply(state.currentArgb) },
+            onCancel = onDismiss,
+            modifier = Modifier.heightIn(max = maxHeight),
+        )
+        if (editing) {
+            HexEntryDialog(
+                initial = HexColor.toHex(state.currentArgb).uppercase(),
+                onDismiss = { editing = false },
+                // HSV positions the controls; the exact value keeps the applied colour as typed.
+                onConfirm = { argb -> editing = false; state.setExact(argb) },
+            )
+        }
+    }
+}
+
+// ── State ──
+
+/** The picker's colour: HSV for the controls, and the exact ARGB a user stated, which wins until an HSV control is used. */
+@Stable
+internal class PickerState(
+    val old: Int,
+    hueState: MutableFloatState,
+    satState: MutableFloatState,
+    valueState: MutableFloatState,
+    alphaState: MutableFloatState,
+    /** Exact ARGB the user stated: HSV does not round-trip every 8-bit triple, so prefer this until an HSV control calls [clearExact]. */
+    private val exactState: MutableState<Int?>,
+) {
+    var hue by hueState
+    var sat by satState
+    var value by valueState
+    var alphaFraction by alphaState
+
+    val currentArgb: Int by derivedStateOf { exactState.value ?: hsvToArgb(hue, sat, value, alphaFraction) }
+    val pureHue: Color by derivedStateOf { Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f))) }
+
+    fun clearExact() {
+        exactState.value = null
+    }
+
+    /** A typed code or a recent is an exact value too; skip the HSV round trip that can shift it. */
+    fun setExact(argb: Int) {
+        val hsv = argbToHsv(argb)
+        hue = hsv[0]; sat = hsv[1]; value = hsv[2]
+        alphaFraction = AndroidColor.alpha(argb) / 255f
+        exactState.value = argb
+    }
+}
+
+@Composable
+internal fun rememberPickerState(initialColor: Int): PickerState {
+    val initHsv = remember(initialColor) { argbToHsv(initialColor) }
+    val hue = remember { mutableFloatStateOf(initHsv[0]) }
+    val sat = remember { mutableFloatStateOf(initHsv[1]) }
+    val value = remember { mutableFloatStateOf(initHsv[2]) }
+    val alpha = remember { mutableFloatStateOf(AndroidColor.alpha(initialColor) / 255f) }
+    val exact = remember(initialColor) { mutableStateOf<Int?>(null) }
+    return remember(initialColor, hue, sat, value, alpha, exact) { PickerState(initialColor, hue, sat, value, alpha, exact) }
+}
+
+// ── The sheet's content ──
+
+/** Everything the sheet draws, without its window, so a preview can show it; [onHex] opens the hex dialog. */
+@Composable
+internal fun ColorPickerContent(
+    title: String,
+    state: PickerState,
+    recents: List<Int>,
+    onHex: () -> Unit,
+    onApply: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth()) {
+        // Scrolls: the square alone can be taller than a short screen, so the body can outgrow it.
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(start = TonalDims.SheetPadH, end = TonalDims.SheetPadH, top = TonalDims.SheetPadTop),
         ) {
-            // Drag handle
             Box(
-                modifier = Modifier
+                Modifier
+                    .padding(top = TonalDims.HandleTop)
                     .align(Alignment.CenterHorizontally)
-                    .width(36.dp).height(4.dp)
-                    .background(rule, RoundedCornerShape(4.dp))
+                    .size(TonalDims.HandleWidth, TonalDims.HandleHeight)
+                    .background(TonalColors.SheetHandle, RoundedCornerShape(TonalDims.HandleHeight / 2)),
             )
-
-            // Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(title, color = Palette.Fg, fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                Box(
-                    modifier = Modifier.size(36.dp).clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CloseIcon(Palette.FgMuted, size = 16.dp)
-                }
-            }
-
-            SvArea(
-                hueColor = pureHueColor,
-                sat = sat, value = value,
-                onChange = { s, v -> clearExact(); sat = s; value = v },
-                rule = rule,
-            )
-
-            LabeledSlider(label = "Hue", valueText = "${hue.toInt()}°", fgMuted = fgMuted) {
-                HueTrack(hue = hue, onChange = { clearExact(); hue = it })
-            }
-            LabeledSlider(label = "Saturation", valueText = "${(sat * 100).toInt()}%", fgMuted = fgMuted) {
-                SatTrack(sat = sat, hueColor = pureHueColor, onChange = { clearExact(); sat = it })
-            }
-            LabeledSlider(label = "Opacity", valueText = "${(alphaFraction * 100).toInt()}%", fgMuted = fgMuted) {
-                AlphaTrack(alpha = alphaFraction, opaqueColor = Color(currentArgb or 0xFF000000.toInt()), onChange = { clearExact(); alphaFraction = it })
-            }
+            Text(title, style = TonalType.SheetTitle, modifier = Modifier.padding(top = TonalDims.HandleBottom, bottom = TonalDims.SheetTitleGap))
+            SvSquare(state)
+            HueRail(state, Modifier.padding(top = TonalDims.SvGap))
+            SatRail(state, Modifier.padding(top = TonalDims.RailGap))
+            AlphaRail(state, Modifier.padding(top = TonalDims.RailGap))
 
             if (recents.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Recent", color = fgMuted, fontSize = 13.sp)
-                    // One swatch per recent; dedup happens at write time in Prefs.pushRecent.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        recents.forEach { swatchArgb ->
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .background(Color(swatchArgb), CircleShape)
-                                    .border(1.dp, rule, CircleShape)
-                                    .clickable {
-                                        // A recent is an exact value too; skip the HSV round trip that can shift it.
-                                        val hsv = argbToHsv(swatchArgb)
-                                        hue = hsv[0]; sat = hsv[1]; value = hsv[2]
-                                        alphaFraction = AndroidColor.alpha(swatchArgb) / 255f
-                                        exactArgb = swatchArgb
-                                    },
-                            )
-                        }
+                Text("Recent", style = TonalType.RailLabel, modifier = Modifier.padding(top = TonalDims.RailGap, bottom = TonalDims.RecentLabelGap))
+                // One swatch per recent; dedup happens at write time in Prefs.pushRecent.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
+                    verticalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
+                ) {
+                    recents.forEach { swatchArgb ->
+                        Box(
+                            Modifier
+                                .size(TonalDims.RecentSize)
+                                .clip(CircleShape)
+                                .background(Color(swatchArgb))
+                                .border(TonalDims.RingWidth, TonalColors.Line14, CircleShape)
+                                .clickable(role = Role.Button) { state.setExact(swatchArgb) },
+                        )
                     }
                 }
             }
-
-            HexPreviewRow(
-                currentColor = currentColor,
-                oldColor = Color(initialColor),
-                rule = rule,
-                fgMuted = fgMuted,
-                onHexParsed = { argb ->
-                    // HSV positions the controls; exactArgb keeps the applied colour exactly as typed.
-                    val hsv = argbToHsv(argb)
-                    hue = hsv[0]; sat = hsv[1]; value = hsv[2]
-                    alphaFraction = AndroidColor.alpha(argb) / 255f
-                    exactArgb = argb
-                },
-            )
+            ComparePill(state, onHex, Modifier.padding(top = if (recents.isNotEmpty()) TonalDims.RecentsBottom else TonalDims.RailGap))
         }
 
         // Outside the scroll: these stay reachable however tall the body gets.
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(TonalDims.ButtonGap),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 20.dp),
+                .padding(start = TonalDims.SheetPadH, end = TonalDims.SheetPadH, top = TonalDims.CompareGap, bottom = TonalDims.SheetPadBottom),
         ) {
             OutlinedButton(
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f),
-                border = BorderStroke(1.dp, rule),
-            ) { Text("Cancel", color = Palette.Fg) }
+                onClick = onCancel,
+                modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
+                shape = CircleShape,
+                border = BorderStroke(TonalDims.RingWidth, TonalColors.Line14),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TonalColors.Fg),
+            ) { Text("Cancel", style = TonalType.Button, color = LocalContentColor.current) }
             Button(
-                onClick = { onApply(currentArgb) },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = currentColor,
-                    contentColor = if (luminance(currentArgb) > 0.5f) Color.Black else Color.White,
-                ),
-            ) { Text("Apply", fontWeight = FontWeight.Medium) }
+                onClick = onApply,
+                modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = TonalColors.CoralDeep, contentColor = Color.White),
+            ) { Text("Apply", style = TonalType.Button, color = LocalContentColor.current) }
         }
     }
 }
 
+// ── Saturation and brightness square ──
+
+private val ValueBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
+
 @Composable
-private fun SvArea(
-    hueColor: Color,
-    sat: Float, value: Float,
-    onChange: (s: Float, v: Float) -> Unit,
-    rule: Color,
-) {
+private fun SvSquare(state: PickerState) {
     var areaSize by remember { mutableStateOf(IntSize.Zero) }
+    val latest = rememberUpdatedState(state)
+    val pureHue = state.pureHue
+    val saturationBrush = remember(pureHue) { Brush.horizontalGradient(listOf(Color.White, pureHue)) }
+    val pick = { offset: Offset ->
+        val w = areaSize.width.coerceAtLeast(1)
+        val h = areaSize.height.coerceAtLeast(1)
+        val s = (offset.x / w).coerceIn(0f, 1f)
+        val v = 1f - (offset.y / h).coerceIn(0f, 1f)
+        val target = latest.value
+        target.clearExact(); target.sat = s; target.value = v
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
-            .border(1.dp, rule, RoundedCornerShape(10.dp))
-            .background(Brush.horizontalGradient(listOf(Color.White, hueColor)), RoundedCornerShape(10.dp))
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)), RoundedCornerShape(10.dp))
+            .aspectRatio(TonalDims.SvAspect)
+            .clip(RoundedCornerShape(TonalDims.SvRadius))
+            .drawBehind {
+                drawRect(saturationBrush)
+                drawRect(ValueBrush)
+                val centre = Offset(state.sat * size.width, (1f - state.value) * size.height)
+                val radius = TonalDims.SvDot.toPx() / 2f
+                val border = TonalDims.SvDotBorder.toPx()
+                drawCircle(Color(state.currentArgb), radius = radius - border / 2f, center = centre)
+                drawCircle(Color.White, radius = radius - border / 2f, center = centre, style = Stroke(border))
+                drawCircle(TonalColors.DotRing, radius = radius + TonalDims.RingWidth.toPx() / 2f, center = centre, style = Stroke(TonalDims.RingWidth.toPx()))
+            }
             .onSizeChanged { areaSize = it }
-            .pointerInput(Unit) { detectTapGestures(onPress = { offset ->
-                val w = areaSize.width.coerceAtLeast(1)
-                val h = areaSize.height.coerceAtLeast(1)
-                val s = (offset.x / w).coerceIn(0f, 1f)
-                val v = 1f - (offset.y / h).coerceIn(0f, 1f)
-                onChange(s, v)
-            }) }
-            .pointerInput(Unit) { detectDragGestures(
-                onDragStart = { offset ->
-                    val w = areaSize.width.coerceAtLeast(1)
-                    val h = areaSize.height.coerceAtLeast(1)
-                    val s = (offset.x / w).coerceIn(0f, 1f)
-                    val v = 1f - (offset.y / h).coerceIn(0f, 1f)
-                    onChange(s, v)
+            .pointerInput(Unit) { detectTapGestures(onPress = { offset -> pick(offset) }) }
+            .pointerInput(Unit) {
+                detectDragGestures(onDragStart = { offset -> pick(offset) }) { change, _ ->
+                    change.consume()
+                    pick(change.position)
                 }
-            ) { change, _ ->
-                change.consume()
-                val w = areaSize.width.coerceAtLeast(1)
-                val h = areaSize.height.coerceAtLeast(1)
-                val s = (change.position.x / w).coerceIn(0f, 1f)
-                val v = 1f - (change.position.y / h).coerceIn(0f, 1f)
-                onChange(s, v)
-            } }
-    ) {
-        // Marker
-        Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            val x = sat * size.width
-            val y = (1f - value) * size.height
-            val outerR = 8.dp.toPx()
-            drawCircle(Color.White, radius = outerR, center = Offset(x, y), style = Stroke(2.dp.toPx()))
-            drawCircle(Color.Black, radius = outerR + 1.dp.toPx(), center = Offset(x, y), style = Stroke(1.dp.toPx()))
-        }
-    }
+            },
+    )
 }
 
-@Composable
-private fun LabeledSlider(
-    label: String, valueText: String, fgMuted: Color,
-    track: @Composable () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Text(label, color = fgMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(valueText, color = Palette.Fg, fontSize = 13.sp)
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(14.dp)
-        ) { track() }
-    }
-}
+// ── Rails ──
+
+private val HueBrush = Brush.horizontalGradient(
+    listOf(Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00), Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000)),
+)
 
 @Composable
-private fun HueTrack(hue: Float, onChange: (Float) -> Unit) {
-    val hueColors = remember {
-        listOf(
-            Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00),
-            Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000),
+private fun HueRail(state: PickerState, modifier: Modifier) {
+    val hue = state.hue
+    RailBlock("Hue", "${hue.toInt()}°", modifier) {
+        RailTrack(
+            fraction = { (state.hue / 360f).coerceIn(0f, 1f) },
+            brush = HueBrush,
+            checker = false,
+            onChangeFraction = { state.clearExact(); state.hue = (it * 360f).coerceIn(0f, 359.99f) },
         )
     }
-    SliderTrack(
-        fraction = (hue / 360f).coerceIn(0f, 1f),
-        background = Brush.horizontalGradient(hueColors),
-        onChangeFraction = { onChange((it * 360f).coerceIn(0f, 359.99f)) },
-    )
 }
 
 @Composable
-private fun SatTrack(sat: Float, hueColor: Color, onChange: (Float) -> Unit) {
-    SliderTrack(
-        fraction = sat.coerceIn(0f, 1f),
-        background = Brush.horizontalGradient(listOf(Color(0xFF7A7A7A), hueColor)),
-        onChangeFraction = { onChange(it.coerceIn(0f, 1f)) },
-    )
+private fun SatRail(state: PickerState, modifier: Modifier) {
+    val pureHue = state.pureHue
+    val brush = remember(pureHue) { Brush.horizontalGradient(listOf(TonalColors.SatRailStart, pureHue)) }
+    val sat = state.sat
+    RailBlock("Saturation", "${(sat * 100).toInt()}%", modifier) {
+        RailTrack(
+            fraction = { state.sat.coerceIn(0f, 1f) },
+            brush = brush,
+            checker = false,
+            onChangeFraction = { state.clearExact(); state.sat = it.coerceIn(0f, 1f) },
+        )
+    }
 }
 
 @Composable
-private fun AlphaTrack(alpha: Float, opaqueColor: Color, onChange: (Float) -> Unit) {
-    // Clip the Box or the checkerboard runs past the rounded corners and reads as odd padding.
+private fun AlphaRail(state: PickerState, modifier: Modifier) {
+    val opaque = Color(state.currentArgb or 0xFF000000.toInt())
+    val brush = remember(opaque) { Brush.horizontalGradient(listOf(Color.Transparent, opaque)) }
+    val alphaFraction = state.alphaFraction
+    RailBlock("Opacity", "${(alphaFraction * 100).toInt()}%", modifier) {
+        RailTrack(
+            fraction = { state.alphaFraction.coerceIn(0f, 1f) },
+            brush = brush,
+            checker = true,
+            onChangeFraction = { state.clearExact(); state.alphaFraction = it.coerceIn(0f, 1f) },
+        )
+    }
+}
+
+@Composable
+private fun RailBlock(label: String, value: String, modifier: Modifier, track: @Composable () -> Unit) {
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = TonalType.RailLabel)
+            Text(value, style = TonalType.RailValue)
+        }
+        Box(Modifier.padding(top = TonalDims.RailLabelGap)) { track() }
+    }
+}
+
+/** One rail and its knob in a single draw; the knob is read at draw time, so a drag recomposes nothing here. */
+@Composable
+private fun RailTrack(fraction: () -> Float, brush: Brush, checker: Boolean, onChangeFraction: (Float) -> Unit) {
+    var w by remember { mutableIntStateOf(1) }
+    val update = rememberUpdatedState(onChangeFraction)
     Box(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .height(14.dp)
-            .clip(RoundedCornerShape(8.dp)),
-    ) {
-        // Checkerboard backing
-        Canvas(Modifier.fillMaxWidth().height(14.dp)) {
-            val tile = 4.dp.toPx()
-            val cols = (size.width / tile).toInt() + 1
-            val rows = (size.height / tile).toInt() + 1
-            for (row in 0 until rows) {
-                for (col in 0 until cols) {
-                    if ((row + col) % 2 == 0) {
-                        drawRect(
-                            color = Color(0xFF555555),
-                            topLeft = Offset(col * tile, row * tile),
-                            size = Size(tile, tile),
-                        )
-                    } else {
-                        drawRect(
-                            color = Color(0xFF888888),
-                            topLeft = Offset(col * tile, row * tile),
-                            size = Size(tile, tile),
-                        )
+            .height(TonalDims.RailHeight)
+            .drawWithCache {
+                val shape = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(size.height / 2f))) }
+                val cell = TonalDims.RailChecker.toPx()
+                val knob = TonalDims.RailKnob.toPx() / 2f
+                val ring = TonalDims.RingWidth.toPx()
+                onDrawBehind {
+                    clipPath(shape) {
+                        if (checker) {
+                            for (x in 0 until ceil(size.width / cell).toInt()) {
+                                for (y in 0 until ceil(size.height / cell).toInt()) {
+                                    val color = if ((x + y) % 2 == 0) TonalColors.CheckerDark else TonalColors.CheckerLight
+                                    drawRect(color, Offset(x * cell, y * cell), Size(cell, cell))
+                                }
+                            }
+                        }
+                        drawRect(brush)
                     }
+                    val centre = Offset(fraction() * size.width, size.height / 2f)
+                    drawCircle(TonalColors.KnobRing, radius = knob + ring, center = centre)
+                    drawCircle(Color.White, radius = knob, center = centre)
                 }
             }
-        }
-        SliderTrack(
-            fraction = alpha.coerceIn(0f, 1f),
-            background = Brush.horizontalGradient(listOf(Color.Transparent, opaqueColor)),
-            onChangeFraction = { onChange(it.coerceIn(0f, 1f)) },
-        )
-    }
-}
-
-@Composable
-private fun SliderTrack(
-    fraction: Float,
-    background: Brush,
-    onChangeFraction: (Float) -> Unit,
-) {
-    var w by remember { mutableIntStateOf(1) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(14.dp)
-            .background(background, RoundedCornerShape(8.dp))
             .onSizeChanged { w = it.width.coerceAtLeast(1) }
-            .pointerInput(Unit) { detectTapGestures(onPress = { offset ->
-                onChangeFraction((offset.x / w).coerceIn(0f, 1f))
-            }) }
-            .pointerInput(Unit) { detectDragGestures(
-                onDragStart = { onChangeFraction((it.x / w).coerceIn(0f, 1f)) }
-            ) { change, _ ->
-                change.consume()
-                onChangeFraction((change.position.x / w).coerceIn(0f, 1f))
-            } },
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = { offset -> update.value((offset.x / w).coerceIn(0f, 1f)) })
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(onDragStart = { update.value((it.x / w).coerceIn(0f, 1f)) }) { change, _ ->
+                    change.consume()
+                    update.value((change.position.x / w).coerceIn(0f, 1f))
+                }
+            },
+    )
+}
+
+// ── New and old ──
+
+/** The new colour beside the old; a tap on either half opens the hex dialog. */
+@Composable
+private fun ComparePill(state: PickerState, onHex: () -> Unit, modifier: Modifier) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(TonalDims.CompareHeight)
+            .clip(RoundedCornerShape(TonalDims.CompareHeight / 2))
+            .drawBehind {
+                val ring = TonalDims.RingWidth.toPx()
+                drawRoundRect(
+                    color = TonalColors.Line9,
+                    topLeft = Offset(ring / 2f, ring / 2f),
+                    size = Size(size.width - ring, size.height - ring),
+                    cornerRadius = CornerRadius(size.height / 2f - ring / 2f),
+                    style = Stroke(ring),
+                )
+            },
     ) {
-        Canvas(Modifier.fillMaxWidth().height(14.dp)) {
-            val x = fraction * size.width
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(x - 4.dp.toPx(), -3.dp.toPx()),
-                size = Size(8.dp.toPx(), size.height + 6.dp.toPx()),
-                cornerRadius = CornerRadius(3.dp.toPx()),
-            )
-            drawRoundRect(
-                color = Color.Black.copy(alpha = 0.4f),
-                topLeft = Offset(x - 4.dp.toPx(), -3.dp.toPx()),
-                size = Size(8.dp.toPx(), size.height + 6.dp.toPx()),
-                cornerRadius = CornerRadius(3.dp.toPx()),
-                style = Stroke(1.dp.toPx()),
-            )
-        }
+        CompareHalf(Color(state.currentArgb), "New", onHex, Modifier.weight(1f))
+        CompareHalf(Color(state.old), "Old", onHex, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun HexPreviewRow(
-    currentColor: Color, oldColor: Color,
-    rule: Color, fgMuted: Color,
-    onHexParsed: (Int) -> Unit,
-) {
-    val hex = HexColor.toHex(currentColor.toArgb()).uppercase()
-    // A dialog, not inline editing: the IME buries or squashes the sheet, and the window manager lifts a dialog clear of it.
-    var editing by remember { mutableStateOf(false) }
-    if (editing) {
-        HexEntryDialog(
-            initial = hex,
-            rule = rule,
-            fgMuted = fgMuted,
-            onDismiss = { editing = false },
-            onConfirm = { argb -> editing = false; onHexParsed(argb) },
-        )
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, rule, RoundedCornerShape(10.dp))
-            .clickable { editing = true }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+private fun CompareHalf(color: Color, caption: String, onClick: () -> Unit, modifier: Modifier) {
+    Box(
+        modifier.fillMaxHeight().background(color).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            hex,
-            color = Palette.Fg,
-            fontSize = 15.sp,
-            modifier = Modifier.weight(1f),
-        )
-        // New beside old: clip the whole row so the two half swatches read as one split pill.
-        Row(
+            caption,
+            style = TonalType.CompareCaption,
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, rule, RoundedCornerShape(12.dp))
-                .height(26.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(30.dp).height(26.dp)
-                    .background(currentColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("New",
-                    color = if (luminance(currentColor.toArgb()) > 0.5f) Color.Black.copy(0.7f) else Color.White.copy(0.85f),
-                    fontSize = 9.sp)
-            }
-            Box(
-                modifier = Modifier
-                    .width(30.dp).height(26.dp)
-                    .background(oldColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Old",
-                    color = if (luminance(oldColor.toArgb()) > 0.5f) Color.Black.copy(0.7f) else Color.White.copy(0.85f),
-                    fontSize = 9.sp)
-            }
-        }
+                .background(TonalColors.CaptionBg, RoundedCornerShape(TonalDims.CaptionRadius))
+                .padding(horizontal = TonalDims.CaptionPadH, vertical = TonalDims.CaptionPadV),
+        )
     }
 }
+
+// ── Hex dialog ──
 
 /** Hex entry dialog, AARRGGBB. Eight digits required: a shorter code is a valid prefix that parses as a different colour. */
 @Composable
-private fun HexEntryDialog(
-    initial: String,
-    rule: Color,
-    fgMuted: Color,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
-) {
+private fun HexEntryDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
     var text by remember { mutableStateOf(initial.removePrefix("#")) }
+    var refused by remember { mutableStateOf(false) }
     val digits = text.trim().removePrefix("#")
     val valid = digits.length == 8 && digits.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
     val parsed = if (valid) HexColor.fromHex(digits) else 0
@@ -479,72 +463,86 @@ private fun HexEntryDialog(
     // Nothing else opens the keyboard here, so the field asks for focus as the dialog appears.
     LaunchedEffect(Unit) { focus.requestFocus() }
     // Eight valid digits are enough: 00000000 is a real colour, the same one the opacity slider can apply.
-    val confirm = { if (valid) onConfirm(parsed) }
+    val confirm = { if (valid) onConfirm(parsed) else refused = true }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Palette.Surface, RoundedCornerShape(16.dp))
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text("Hex colour", color = Palette.Fg, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-            Text("AARRGGBB", color = fgMuted, fontSize = 13.sp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, rule, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("#", color = fgMuted, fontSize = 16.sp)
-                BasicTextField(
-                    value = text,
-                    // Filter as you type: hex only, max eight, so a short code is the only thing Set can refuse.
-                    onValueChange = { raw ->
-                        text = raw.filter { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
-                            .take(8)
-                            .uppercase()
-                    },
-                    modifier = Modifier.weight(1f).focusRequester(focus),
-                    textStyle = TextStyle(
-                        color = Palette.Fg, fontSize = 17.sp,
-                        letterSpacing = 2.sp,
-                    ),
-                    cursorBrush = SolidColor(Palette.Fg),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Characters,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { confirm() }),
-                )
-                // Live swatch: check the full code before setting it.
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(
-                            if (valid) Color(parsed) else Color.Transparent,
-                            RoundedCornerShape(6.dp),
-                        )
-                        .border(1.dp, rule, RoundedCornerShape(6.dp)),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, rule),
-                ) { Text("Cancel", color = Palette.Fg) }
-                Button(
-                    onClick = confirm,
-                    enabled = valid,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Set", fontWeight = FontWeight.Medium) }
-            }
-        }
+    TonalDialog(onDismiss) {
+        HexEntryContent(
+            text = text,
+            // Filter as you type: hex only, max eight, so a short code is the only thing Set can refuse.
+            onTextChange = { raw ->
+                text = raw.filter { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+                    .take(8)
+                    .uppercase()
+                refused = false
+            },
+            valid = valid,
+            parsed = parsed,
+            refused = refused,
+            focus = focus,
+            onDismiss = onDismiss,
+            onConfirm = confirm,
+        )
+    }
+}
+
+/** The hex dialog's body without its window; [refused] marks the field after a code Done could not take, [looksFocused] is for previews. */
+@Composable
+internal fun ColumnScope.HexEntryContent(
+    text: String,
+    onTextChange: (String) -> Unit,
+    valid: Boolean,
+    parsed: Int,
+    refused: Boolean,
+    focus: FocusRequester,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    looksFocused: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val ringed = focused || looksFocused
+    val marked = ringed || refused
+    Text("Hex colour", style = TonalType.DialogTitle)
+    Text("AARRGGBB", style = TonalType.DialogSupport, modifier = Modifier.padding(top = TonalDims.DialogTitleGap))
+    Row(
+        modifier = Modifier
+            .padding(top = TonalDims.DialogSupportGap)
+            .fillMaxWidth()
+            .height(TonalDims.HexFieldHeight)
+            .border(
+                width = if (marked) TonalDims.RingSelected else TonalDims.RingWidth,
+                color = if (refused) TonalColors.Error else if (ringed) TonalColors.Coral else TonalColors.Line14,
+                shape = RoundedCornerShape(TonalDims.HexFieldRadius),
+            )
+            .padding(horizontal = TonalDims.HexFieldPadH),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(TonalDims.HexFieldGap),
+    ) {
+        Text("#", style = TonalType.HexPrefix)
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
+            textStyle = TonalType.HexInput,
+            cursorBrush = SolidColor(TonalColors.Fg),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Characters,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { onConfirm() }),
+        )
+        // Live swatch: check the full code before setting it.
+        Box(
+            Modifier
+                .padding(start = TonalDims.HexSwatchGap)
+                .size(TonalDims.HexSwatch)
+                .background(if (valid) Color(parsed) else Color.Transparent, RoundedCornerShape(TonalDims.HexSwatchRadius))
+                .border(TonalDims.RingWidth, TonalColors.Line14, RoundedCornerShape(TonalDims.HexSwatchRadius)),
+        )
+    }
+    DialogButtons(Modifier.padding(top = TonalDims.DialogSupportGap)) {
+        DialogTextButton("Cancel", onDismiss, strong = true)
+        DialogTextButton("Set", onConfirm, enabled = valid, strong = true)
     }
 }
 

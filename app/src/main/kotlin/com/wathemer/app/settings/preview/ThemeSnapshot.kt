@@ -7,12 +7,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import com.wathemer.app.settings.components.OverrideRow
-import com.wathemer.app.settings.picker.ColorPickerSheet
 import com.wathemer.app.settings.prefs.Prefs
 
 /** One shared snapshot for every settings screen; a pick anywhere updates every preview reading that field. */
@@ -215,7 +211,7 @@ fun snapshotFromPrefs(prefs: Prefs): ThemeSnapshot = ThemeSnapshot(
 )
 
 // ── Wallpaper updaters ───────────────────────────────────────────────────────
-// Not colour overrides, so they don't fit SnapshotOverrideRow; the Wallpaper screen's rows call these directly.
+// Not colour overrides; the Wallpaper page's rows call these directly.
 fun MutableState<ThemeSnapshot>.updateWallpaperEnabled(prefs: Prefs, v: Boolean) {
     value = value.copy(wallpaperEnabled = v)
     prefs.wallpaperEnabled = v
@@ -249,75 +245,4 @@ fun MutableState<ThemeSnapshot>.updateBubbleStyleOutgoing(prefs: Prefs, v: Int) 
 fun MutableState<ThemeSnapshot>.updateTickStyle(prefs: Prefs, v: Int) {
     value = value.copy(tickStyle = v)
     prefs.setOverride(Prefs.TICK_STYLE, v)
-}
-
-// ── Snapshot-aware row helper ───────────────────────────────────────────────
-// Every update writes both the observable snapshot and prefs.
-
-/** Pulls the snapshot from [LocalThemeSnapshot] and hands it to the explicit overload below. [onOpen] fires on any touch of the row. */
-@Composable
-fun SnapshotOverrideRow(
-    name: String,
-    prefs: Prefs,
-    prefKey: String,
-    fallback: Int,
-    divider: Boolean = true,
-    onOpen: (() -> Unit)? = null,
-    getter: ThemeSnapshot.() -> Int,
-    copier: ThemeSnapshot.(Int) -> ThemeSnapshot,
-) {
-    SnapshotOverrideRow(
-        name = name,
-        snapshot = LocalThemeSnapshot.current,
-        prefs = prefs,
-        prefKey = prefKey,
-        fallback = fallback,
-        divider = divider,
-        onOpen = onOpen,
-        getter = getter,
-        copier = copier,
-    )
-}
-
-@Composable
-fun SnapshotOverrideRow(
-    name: String,
-    snapshot: MutableState<ThemeSnapshot>,
-    prefs: Prefs,
-    prefKey: String,
-    fallback: Int,
-    divider: Boolean = true,
-    onOpen: (() -> Unit)? = null,
-    getter: ThemeSnapshot.() -> Int,
-    copier: ThemeSnapshot.(Int) -> ThemeSnapshot,
-) {
-    val current = snapshot.value.getter()
-    var showPicker by remember { mutableStateOf(false) }
-    val recents = remember(snapshot.value) { prefs.recents }
-    OverrideRow(
-        name = name,
-        overrideValue = current,
-        globalValue = fallback,
-        divider = divider,
-        onPickCustom = { onOpen?.invoke(); showPicker = true },
-        onResetToGlobal = {
-            onOpen?.invoke()
-            snapshot.value = snapshot.value.copier(0)
-            prefs.setOverride(prefKey, 0)
-        },
-    )
-    if (showPicker) {
-        ColorPickerSheet(
-            title = name,
-            initialColor = Prefs.pickerStart(current, fallback),
-            recents = recents,
-            onDismiss = { showPicker = false },
-            onApply = { picked ->
-                val stored = prefs.applyOverride(prefKey, picked)
-                snapshot.value = snapshot.value.copier(stored)
-                prefs.pushRecent(picked)
-                showPicker = false
-            },
-        )
-    }
 }

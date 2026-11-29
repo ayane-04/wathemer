@@ -26,6 +26,9 @@ class WallpaperRecord(
     val bubbleDimFolded: Boolean,
     /** Lightly blurred copy for the selected row; the dim is always folded in. */
     val selection: Bitmap?,
+    /** Each copy's blur as a screen-px sigma, so an iOS stamp can mix the two to its size's frost; 0 is unknown. */
+    val bubbleSigma: Float = 0f,
+    val selectionSigma: Float = 0f,
 ) {
     var bubblePlacement: Matrix? = null
     var selectionPlacement: Matrix? = null

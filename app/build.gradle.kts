@@ -22,8 +22,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump on every build that leaves this machine, or a log cannot be tied to a build.
-        versionCode = 271
-        versionName = "2.0.1-stable"
+        versionCode = 302
+        versionName = "3.0.0"
         // The theme store a build reads: the real one, unless a test build is made with -PstoreStaging=true.
         buildConfigField("boolean", "STORE_STAGING", (project.findProperty("storeStaging") == "true").toString())
 
@@ -75,12 +75,6 @@ android {
         buildConfig = true
     }
 
-    sourceSets {
-        getByName("main") {
-            kotlin.srcDirs("src/main/kotlin")
-        }
-    }
-
     packaging {
         resources {
             // Build-tool metadata nobody reads at runtime; DebugProbesKt also costs the IDE's coroutine debugger view.
@@ -121,7 +115,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.material3)
-    // No ui-tooling-preview: it ships in release and nothing here uses @Preview. ui-tooling is debug-only and backs the Layout Inspector.
+    // ui-tooling brings ui-tooling-preview for the src/debug previews; release gets neither.
     debugImplementation(libs.compose.ui.tooling)
 
     // Material (XML theme parent for settings activity)

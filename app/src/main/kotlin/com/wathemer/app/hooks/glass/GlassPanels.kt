@@ -5,6 +5,7 @@ package com.wathemer.app.hooks.glass
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.ColorFilter
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -12,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.PopupWindow
@@ -20,6 +22,9 @@ import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
+import com.wathemer.app.glass.IosLensBubble
+import com.wathemer.app.glass.IosLensRecipe
+import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.glass.RectList
@@ -47,6 +52,13 @@ internal fun GlassParams.overGlass(host: View) {
     saturation = 1f
     bloom = 0f
     tintColor = glassTint((TINT_ALPHA / 2).coerceAtLeast(0))
+}
+
+/** Glass over the screen's live content rather than the wallpaper: the menus' scrim, and under iOS style Apple's menu glass. */
+internal fun GlassParams.overContent() {
+    tintColor = menuFill(MENU_SCRIM)
+    ios = null
+    if (IOS_STYLE) iosMenu()
 }
 
 internal var menuRowId = 0
@@ -106,6 +118,11 @@ internal fun panelGlass(panel: View, what: String) {
             logOnce("panel glass: no stacking ancestor above $what")
             return
         }
+        // A FragmentContainerView refuses any child that is no fragment's view, so no pane can go in it.
+        if (host.javaClass.simpleName == "FragmentContainerView") {
+            logOnce("panel glass: $what sits in a fragment container, so it takes no pane")
+            return
+        }
         val under = wallpaperUnderlayOf(host)
         val back = runCatching { backdropFor(panel, host, under) }.getOrNull()
         val glass = GlassView(host.context).apply {
@@ -121,6 +138,7 @@ internal fun panelGlass(panel: View, what: String) {
                 depthRatio = DEPTH_RATIO
                 maxDisplacePx = host.dp(DISPLACE_DP)
                 overGlass(host)
+                ios = iosGlassFor(host)
             }
         }
         // MarginLayoutParams: addView converts them, avoiding a compile-time coordinatorlayout dependency.
@@ -306,6 +324,25 @@ private fun glassPopup(pw: PopupWindow) {
 /** A menu floats over content, not the wallpaper, so a white tint over a white image leaves white text on white. */
 internal const val MENU_SCRIM = 0xB80E1418.toInt()
 
+/** iOS style's menus: Apple's dark menu glass, the same in light mode, as large glass never flips. */
+internal const val IOS_MENU_FILL = 0xAA191818.toInt()
+
+/** Apple's even hairline round its glass, at the tab bar's own mix. */
+internal const val IOS_MENU_RIM = 0x25FFFFFF
+
+/** A menu's fill under the current style; [ours] is WaThemer's scrim for it. */
+internal fun menuFill(ours: Int): Int = if (IOS_STYLE) IOS_MENU_FILL else ours
+
+/** iOS style's menus keep their bend but none of WaThemer's highlights, which Apple's glass does not have. */
+internal fun GlassParams.iosMenu() {
+    fresnelStrength = 0f
+    specStrength = 0f
+    sheenStrength = 0f
+    edgeShadow = 0f
+    motionSpecGain = 0f
+    motionFresnelGain = 0f
+}
+
 /** GlassBubblePane, not panelGlass: cost stays flat as the menu grows, and one union rect avoids scalloped seams between items. */
 private fun popupRowGlass(content: View, radiusPx: Float?, anchor: View?, pw: PopupWindow, scrim: Int = MENU_SCRIM) {
     if (content.getTag(panelGlassTag) != null) return
@@ -327,6 +364,7 @@ private fun popupRowGlass(content: View, radiusPx: Float?, anchor: View?, pw: Po
     content.setTag(panelGlassTag, true)
     requestScreenSnap(content)
     val d = content.resources.displayMetrics.density
+    val fill = menuFill(scrim)
     val pane = GlassBubblePane(host.context).apply {
         params = GlassParams(d).apply {
             blurRadius = content.dp(BLUR_DP)
@@ -336,26 +374,29 @@ private fun popupRowGlass(content: View, radiusPx: Float?, anchor: View?, pw: Po
             depthRatio = DEPTH_RATIO
             maxDisplacePx = content.dp(DISPLACE_DP)
             fresnelStrength = 0.5f
-            tintColor = scrim
+            tintColor = fill
             // The snapshot is the composited screen, graded glass included; grading or lifting it again would double both.
             saturation = 1f
             bloom = 0f
             transGamma = 1f
             // No rim from the wallpaper over a screen snapshot: the two would not match.
             detail = 0f
+            if (IOS_STYLE) iosMenu()
         }
-        tint = { scrim }
+        tint = { fill }
         // The screen if PixelCopy gave us one, else the wallpaper. Both are screen-space.
         backdrop = { screenSnap ?: bubbleBackdrop(content) }
         placement = { if (screenSnap != null) screenSnapPlace else bubblePlacement(content) }
         dim = { 0f }
-        rimColor = glassTint(BUBBLE_RIM_ALPHA)
+        rimColor = if (IOS_STYLE) IOS_MENU_RIM else glassTint(BUBBLE_RIM_ALPHA)
         rimWidth = d
         collect = { out -> collectPopupRowRects(content, out) }
         onGeometryChanged = { markWallpaperGeometryDirty() }
     }
     // Sized to the content: a MATCH_PARENT child makes the WRAP_CONTENT window measure full screen and the WM shoves it to the top.
     host.addView(pane, 0, FrameLayout.LayoutParams(0, 0))
+    // Redrawn when this menu's own snapshot lands, rather than whenever something next moves.
+    watchScreenSnap(pane)
     val paneHost = host
     val paneRect = Rect()
     val syncPane = Runnable {
@@ -475,7 +516,7 @@ private fun countDescendantsWithId(v: View, id: Int, depth: Int): Int {
     return n
 }
 
-/** A live pane like the nav pill's; underlay only, nothing sits behind a sheet but the wallpaper. */
+/** A live pane like the nav pill's: over the Activity's content when the sheet has a window of its own, the wallpaper otherwise. */
 internal fun injectSheetGlass(v: View) {
     val sheet = v as? ViewGroup ?: return
     if (sheet.getTag(innerGlassTag) != null) return
@@ -483,8 +524,11 @@ internal fun injectSheetGlass(v: View) {
     sheet.setTag(innerGlassTag, true)
     clearBg(sheet, "design_bottom_sheet")
 
+    val over = inOverlayWindow(sheet)
     val glass = GlassView(sheet.context).apply {
         underlay = wallpaperUnderlayOf(sheet)
+        // Another window's tree is no ancestor of this pane, so the Activity's content can be captured live, as dialogs do.
+        if (over) activityOf(sheet)?.findViewById<View>(android.R.id.content)?.let { backdrop = it }
         params.apply {
             downsample = DOWNSAMPLE
             blurRadius = sheet.dp(BLUR_DP)
@@ -496,6 +540,8 @@ internal fun injectSheetGlass(v: View) {
             maxDisplacePx = sheet.dp(DISPLACE_DP)
             fresnelStrength = 0.5f
             tintColor = glassTintColor
+            ios = iosGlassFor(sheet)
+            if (over) overContent()
         }
     }
     sheet.addView(glass, 0, FrameLayout.LayoutParams(
@@ -525,8 +571,8 @@ internal fun glassSelfSheet(v: View, name: String) {
         if (details == null || details.getTag(innerGlassTag) != null) return
         details.setTag(innerGlassTag, true)
         details.background = FrostDrawable(
-            details, null, details.dp(CARD_RADIUS_DP), glassTint(CHIP_ALPHA),
-            strokeWidth = details.dp(1f), strokeColor = glassTint(CHIP_RIM_ALPHA),
+            details, null, details.dp(CARD_RADIUS_DP), chipTint(details),
+            strokeWidth = chipRimWidth(details), strokeColor = chipRim(details),
             ignorePadding = true,
         )
         logOnce("self sheet frosted: status details")
@@ -538,12 +584,15 @@ internal fun glassSelfSheet(v: View, name: String) {
         return
     }
     sheet.setTag(innerGlassTag, true)
+    // In a window over the Activity, the screen behind it from a snapshot, under the menus' scrim.
+    val over = inOverlayWindow(sheet)
+    if (over) watchScreenSnap(sheet)
     // Forced, never assigned after a clear: the interceptor swaps a plain assignment back to the cleared transparent.
     val stamp = FrostDrawable(
-        sheet, { host -> wallpaperRecordOf(host) },
-        sheet.dp(CARD_RADIUS_DP), glassTintColor,
-        strokeWidth = sheet.dp(1f), strokeColor = glassTint(CHIP_RIM_ALPHA),
-        ignorePadding = true,
+        sheet, { host -> behindRecordOf(host) },
+        sheet.dp(CARD_RADIUS_DP), if (over) menuFill(MENU_SCRIM) else glassTintColor,
+        strokeWidth = sheet.dp(1f), strokeColor = if (over && IOS_STYLE) IOS_MENU_RIM else glassTint(CHIP_RIM_ALPHA),
+        ignorePadding = true, overContent = over,
     )
     forceBg(sheet, stamp, name)
     logOnce("self sheet glassed: $name (${sheet.javaClass.simpleName})")
@@ -584,6 +633,7 @@ internal fun newTrayPane(ctx: Context, content: ViewGroup, tint: Int): GlassView
         saturation = 1f
         bloom = 0f
         transGamma = 1f
+        ios = iosGlassFor(content)
     }
 }
 
@@ -655,6 +705,9 @@ internal fun frostReactionsTray(v: View) {
             }
             // From the row's content, never the tray: the container wraps this pane, and anything stacked under the row would feed back.
             rowContentBox(row, container, glass, box)
+            // iOS style ends the pill on the plus's own centre, so its round end and the plus's lens share one.
+            val plus = if (IOS_STYLE) reactionsPlusOf(row) else null
+            if (plus != null && box[3] > 0) endPillOnPlus(plus, box)
             val w = box[2]
             val h = box[3]
             if (w <= 0 || h <= 0) return@Runnable
@@ -669,6 +722,8 @@ internal fun frostReactionsTray(v: View) {
                 glass.layoutParams = lp
                 glass.params.cornerRadius = h / 2f
             }
+            if (plus != null) runCatching { lensReactionsPlus(plus, container, content, h) }
+                .onFailure { logOnce("plus lens threw: $it") }
         }
         tray.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sync.run() }
         tray.post(sync)
@@ -683,6 +738,77 @@ internal fun frostReactionsTray(v: View) {
         hops++
     }
 }
+
+private val plusLensTag = tagKey("wathemer-plus-lens")
+
+/** The tray's plus view, found by its class, which keeps its name. */
+private fun reactionsPlusOf(row: ViewGroup): View? {
+    for (i in 0 until row.childCount) {
+        val c = row.getChildAt(i) ?: continue
+        if (c.javaClass.name.endsWith(".ReactionPlusView") && c.width > 0 && c.height > 0) return c
+    }
+    return null
+}
+
+/** Ends the pill box [box] (left, top, width, height in the row) half its height past the plus's centre, never past where it already ended. */
+private fun endPillOnPlus(plus: View, box: IntArray) {
+    val cx = plus.left + plus.width / 2f
+    val half = box[3] / 2f
+    if (cx >= box[0] + box[2] / 2f) {
+        val right = minOf(box[0] + box[2], Math.round(cx + half))
+        box[2] = right - box[0]
+    } else {
+        // Right to left, the plus leads the row.
+        val left = maxOf(box[0], Math.round(cx - half))
+        box[2] -= left - box[0]
+        box[0] = left
+    }
+}
+
+/** iOS style's plus: a clear lens inside the pill's round end, worn as the plus view's foreground over the pill and the chat behind. */
+private fun lensReactionsPlus(plus: View, container: View, content: ViewGroup, pillHeight: Int) {
+    var lens = plus.getTag(plusLensTag) as? IosLensBubble
+    if (lens == null) {
+        val night = isNight(plus)
+        lens = IosLensBubble(
+            plus,
+            if (night) IosLensRecipe.ROUND_DARK else IosLensRecipe.ROUND_LIGHT,
+            if (night) IOS_SECONDARY_LABEL_DARK else IOS_SECONDARY_LABEL_LIGHT,
+        )
+        plus.setTag(plusLensTag, lens)
+        if (!lens.optics) return
+        // The container holds the pill and the emoji, and is the plus's sibling, so the capture cannot hold the lens.
+        lens.source = container
+        lens.underlay = wallpaperUnderlay(content) + content
+        // The view clips to the lens's own circle; WhatsApp's is its halo's.
+        plus.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = (view.foreground as? IosLensBubble)?.radius?.takeIf { it > 0f }
+                    ?: (minOf(view.width, view.height) / 2f)
+                val cx = view.width / 2f
+                val cy = view.height / 2f
+                outline.setOval(Math.round(cx - r), Math.round(cy - r), Math.round(cx + r), Math.round(cy + r))
+            }
+        }
+        plus.foreground = lens
+        HookLog.hit("pane/plusLens")
+    }
+    if (!lens.optics) return
+    // Inset in the pill's end as the selected pill sits in the tab bar.
+    val r = (pillHeight / 2f - plus.dp(PLUS_LENS_INSET_DP)).coerceAtLeast(1f)
+    if (lens.radius != r) {
+        lens.radius = r
+        plus.invalidateOutline()
+    }
+}
+
+/** The plus's lens sits this far inside the pill's round end. */
+private const val PLUS_LENS_INSET_DP = 4f
+
+/** Apple's secondary label colours, which its glass buttons' glyphs take, dark and light. */
+private const val IOS_SECONDARY_LABEL_DARK = 0x99EBEBF5.toInt()
+
+private const val IOS_SECONDARY_LABEL_LIGHT = 0x993C3C43.toInt()
 
 /** The emoji row's box: the children's own extents, so the plus sits inside the pill; the height from views other than the pane, which the container wraps. */
 private fun rowContentBox(row: ViewGroup, container: View, glass: View, out: IntArray) {
@@ -815,6 +941,8 @@ internal fun glassSelectionBottomMenu(card: View) {
                 fresnelStrength = 0.5f
                 // The reactions pill's scrim, so the tray, the list and this card read as one composition.
                 tintColor = TRAY_SCRIM
+                // iOS style: Apple's dark glass, in light mode too, as its menus are.
+                if (IOS_STYLE) ios = IosRecipe.TAB_BAR_DARK
             }
         }
         // Right beneath the card: over the list, under the card's own icons.
@@ -876,7 +1004,7 @@ internal fun frostSelectionBottomMenu(card: View) {
                 ?.takeIf { it > 0f } ?: card.dp(PANEL_ROW_RADIUS_DP)
             // The menu's scrim, not the wallpaper tint: the card floats over content, the snackbar's recipe.
             frost(
-                card, tintOverride = MENU_SCRIM, allowSquare = true, ignorePadding = true,
+                card, tintOverride = menuFill(MENU_SCRIM), allowSquare = true, ignorePadding = true,
                 radiusOverride = radius, forceLabel = "message_selection_bottom_menu",
             )
             HookLog.hit("compat/floatingMenuBar")
@@ -913,6 +1041,7 @@ private fun liveDropdownPane(list: ViewGroup, pw: PopupWindow, radius: Float): B
                 maxDisplacePx = host.dp(DISPLACE_DP)
                 fresnelStrength = 0.5f
                 tintColor = TRAY_SCRIM
+                if (IOS_STYLE) ios = IosRecipe.TAB_BAR_DARK
             }
         }
         // The top of the Activity's content: over everything this window draws, under the popup's own rows.

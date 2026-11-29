@@ -2,6 +2,7 @@
 // chips, and the cross-fade that defers WhatsApp's own hide of the home content.
 package com.wathemer.app.hooks.glass
 
+import android.app.Application
 import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.text.Editable
@@ -18,6 +19,9 @@ import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.RectList
+import com.wathemer.app.hooks.WaIds
+import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
+import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -86,6 +90,7 @@ internal fun layoutSearchScreen(fragment: View) {
         return
     }
     searchToolbarRef = WeakReference(toolbar)
+    alignSearchList(root, toolbar)
 
     // Re-derived on every attach: it moves with the status-bar inset and rotation.
     val loc = IntArray(2)
@@ -264,6 +269,10 @@ private var chipRimCsl: ColorStateList? = null
 
 /** A Chip drops setBackground on the floor, so [frost] cannot work; setChipBackgroundColor and the stroke pair are the honoured API. */
 private fun styleSearchChip(chip: View) {
+    if (IOS_STYLE) {
+        styleSearchChipIos(chip)
+        return
+    }
     // No done-guard on purpose: a re-bind restores opaque colours while a done-tag would survive it.
     val key = glassTint(CHIP_ALPHA)
     if (chipFillCsl == null || chipCslFor != key) {
@@ -278,6 +287,35 @@ private fun styleSearchChip(chip: View) {
         XposedHelpers.callMethod(chip, "setChipBackgroundColor", chipFillCsl)
         XposedHelpers.callMethod(chip, "setChipStrokeColor", chipRimCsl)
         XposedHelpers.callMethod(chip, "setChipStrokeWidth", chip.dp(1f))
+    }.isSuccess
+    if (!ok) logOnce("search chip styling failed; Chip API renamed?")
+}
+
+/** The mode iOS style's chip lists were built for; the setters compare by reference, as above. */
+private var iosChipNight: Boolean? = null
+
+private var iosChipFill: ColorStateList? = null
+
+private var iosChipLine: ColorStateList? = null
+
+private var iosChipInk: ColorStateList? = null
+
+/** iOS style's search chips as WhatsApp for iPhone draws its filter chips: no glass, the checked one green. */
+private fun styleSearchChipIos(chip: View) {
+    val night = isNight(chip)
+    if (iosChipNight != night) {
+        val c = iosChipColours(night)
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        iosChipFill = ColorStateList(states, intArrayOf(c[3], c[0]))
+        iosChipLine = ColorStateList(states, intArrayOf(c[4], c[1]))
+        iosChipInk = ColorStateList(states, intArrayOf(c[5], c[2]))
+        iosChipNight = night
+    }
+    val ok = runCatching {
+        XposedHelpers.callMethod(chip, "setChipBackgroundColor", iosChipFill)
+        XposedHelpers.callMethod(chip, "setChipStrokeColor", iosChipLine)
+        XposedHelpers.callMethod(chip, "setChipStrokeWidth", chip.dp(1f))
+        (chip as? TextView)?.let { if (it.textColors !== iosChipInk) it.setTextColor(iosChipInk) }
     }.isSuccess
     if (!ok) logOnce("search chip styling failed; Chip API renamed?")
 }
@@ -439,6 +477,7 @@ private fun injectSearchPanel(toolbar: View) {
     }
     // bindPane on every attach, outside the creation branch: each search open brings a new toolbar, and a pane that outlives its anchor must re-bind.
     bindPane(glass, toolbar, "search panel") { animateHomeBarReturn() }
+    (glass as? GlassView)?.params?.ios = iosGlassFor(content)
 
     // Reused across searches, so shed the last session's transform or a cancelled hand-off strands it part-scaled.
     glass.animate().cancel()
@@ -498,6 +537,7 @@ internal fun injectSearchFieldGlass(inner: View) {
             maxDisplacePx = bar.dp(DISPLACE_DP)
             fresnelStrength = 0.4f
             tintColor = glassTint(TINT_ALPHA)
+            ios = iosGlassFor(bar)
         }
     }
     bar.addView(glass, 0, FrameLayout.LayoutParams(0, 0))
@@ -558,6 +598,7 @@ private fun insertSearchRowPane(list: View) {
             maxDisplacePx = list.dp(DISPLACE_DP)
             fresnelStrength = 0.5f
             tintColor = glassTintColor
+            ios = iosGlassFor(list)
         }
         tint = { glassTintColor }
         // Through the list's Activity: the search fragment's own root holds no wallpaper, the same trap as the popup path.
@@ -580,7 +621,7 @@ private fun insertSearchRowPane(list: View) {
     XposedBridge.log("[$TAG] search row glass inserted into ${host.javaClass.simpleName}")
 }
 
-/** One rect per result row, in screen px; skip the chip row by type, never by index, it recycles away. */
+/** One rect per result row and one capsule per title or empty state, in screen px; skip the chip row by type, never by index, it recycles away. */
 private fun collectSearchRowRects(list: View, out: RectList) {
     val group = list as? ViewGroup ?: return
     // One field read that ends the walk once the search closes and its list detaches.
@@ -590,6 +631,14 @@ private fun collectSearchRowRects(list: View, out: RectList) {
         val row = group.getChildAt(i) as? ViewGroup ?: continue
         if (row is HorizontalScrollView) continue
         if (!row.isShown || row.height <= 0 || row.width <= 0) continue
+        // A title or the empty state gets a capsule round its words, not a slab the width of the list.
+        val words = searchWordsOf(row)
+        if (words != null) {
+            if (hugSearchWords(row, words)) {
+                out.add(searchHug[0], searchHug[1], searchHug[2], searchHug[3], GlassBubblePane.FLAG_PILL)
+            }
+            continue
+        }
         row.getLocationOnScreen(searchRowAt)
         out.add(
             searchRowAt[0].toFloat(),
@@ -598,6 +647,220 @@ private fun collectSearchRowRects(list: View, out: RectList) {
             searchRowAt[1] + row.height - inset,
         )
     }
+}
+
+// ── The titles, the empty state and the Ask pill ───────────────────────────────────────
+/** A capsule is this much wider and taller than the words in it. */
+private const val SEARCH_CAPSULE_PAD_X_DP = 14f
+
+private const val SEARCH_CAPSULE_PAD_Y_DP = 6f
+
+/** Room kept above and below a section title, so each section reads as its own group. */
+private const val SEARCH_TITLE_ABOVE_DP = 8f
+
+private const val SEARCH_TITLE_BELOW_DP = 4f
+
+private var searchNoMatchesId = 0
+
+private var searchTapId = 0
+
+private var searchAskId = 0
+
+private var searchPlainTitleId = 0
+
+private var searchTitleIds = IntArray(0)
+
+private val searchWordsTag = tagKey("wathemer-search-words")
+
+private val searchHug = FloatArray(4)
+
+private val searchBox = FloatArray(4)
+
+private val searchSpan = FloatArray(2)
+
+private val searchLine = Rect()
+
+/** A row that is no result: a section title, or the empty state with the line it may carry under its words. */
+private class SearchWords(val main: TextView, val sub: TextView?, val title: Boolean)
+
+/** Held on a row with no words of its own; a view holder keeps its type for life, so a row is classed once. */
+private val searchResultRow = Any()
+
+/** The ids the titles and the empty state are found by, and the Ask pill's glass. */
+internal fun armSearchResults(app: Application) {
+    val res = app.resources
+    val pkg = app.packageName
+    searchNoMatchesId = res.waId("search_no_matches", pkg)
+    searchTapId = res.waId("tap_to_search", pkg)
+    searchAskId = res.waId("search_meta_ai_input_send_button", pkg)
+    // A server flag picks among several section title builds; the two oldest share a lone text named title.
+    searchTitleIds = intArrayOf(res.waId("header_textview", pkg), res.waId("header_title", pkg))
+    searchPlainTitleId = res.waId("title", pkg)
+    armSearchTitleRoom()
+    armSearchAsk(app)
+}
+
+/** The list takes the toolbar's side margins, so every row, and the glass it gets, ends where the search pill does. */
+private fun alignSearchList(root: ViewGroup, toolbar: View) {
+    if (searchResultListId == 0) return
+    val list = root.findViewById<View>(searchResultListId) ?: return
+    val toolbarLp = toolbar.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    val listLp = list.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    // Relative margins: the list declares marginStart, and resolving it overwrites the left and right ones.
+    if (listLp.marginStart == toolbarLp.leftMargin && listLp.marginEnd == toolbarLp.rightMargin) return
+    listLp.marginStart = toolbarLp.leftMargin
+    listLp.marginEnd = toolbarLp.rightMargin
+    list.layoutParams = listLp
+    XposedBridge.log("[$TAG] search list inset to the pill (${toolbarLp.leftMargin}, ${toolbarLp.rightMargin} px)")
+}
+
+/** A row's words, found once: a section title in any of its builds, or the empty state's search_no_matches. */
+private fun searchWordsOf(row: ViewGroup): SearchWords? {
+    val held = row.getTag(searchWordsTag)
+    if (held === searchResultRow) return null
+    if (held is SearchWords) return held
+    var title: TextView? = null
+    for (id in searchTitleIds) if (title == null) title = textUnder(row, id)
+    // The oldest heading is one title text alone in its row; with anything beside it the row is something else.
+    if (title == null && row.childCount == 1) {
+        val only = row.getChildAt(0) as? TextView
+        if (only != null && searchPlainTitleId != 0 && only.id == searchPlainTitleId) title = only
+    }
+    var found: SearchWords? = null
+    if (title != null) {
+        found = SearchWords(title, null, true)
+    } else {
+        val none = textUnder(row, searchNoMatchesId)
+        if (none != null) found = SearchWords(none, textUnder(row, searchTapId), false)
+    }
+    row.setTag(searchWordsTag, found ?: searchResultRow)
+    if (found != null) {
+        logOnce(if (found.title) "search title capsules: ${WaIds.nameOf(found.main.id)} in ${row.javaClass.simpleName}" else "search empty state capsule")
+    }
+    return found
+}
+
+private fun textUnder(row: ViewGroup, id: Int): TextView? =
+    if (id == 0) null else row.findViewById<View>(id) as? TextView
+
+/** [tv]'s words as left and right from the view's own left edge, lines taken together; false when it shows none. */
+private fun wordsSpan(tv: TextView, out: FloatArray): Boolean {
+    val lay = tv.layout ?: return false
+    val lines = lay.lineCount
+    if (lines == 0 || !tv.isShown || tv.text.isNullOrEmpty()) return false
+    var left = lay.getLineLeft(0)
+    var right = lay.getLineRight(0)
+    for (i in 1 until lines) {
+        left = minOf(left, lay.getLineLeft(i))
+        right = maxOf(right, lay.getLineRight(i))
+    }
+    out[0] = tv.compoundPaddingLeft + left
+    out[1] = tv.compoundPaddingLeft + right
+    return true
+}
+
+/** Fills [out] with the screen rect of [tv]'s words; false when it shows none. */
+private fun wordsBox(tv: TextView, out: FloatArray): Boolean {
+    if (!wordsSpan(tv, searchSpan)) return false
+    tv.getLocationOnScreen(searchRowAt)
+    tv.getLineBounds(0, searchLine)
+    out[1] = (searchRowAt[1] + searchLine.top).toFloat()
+    tv.getLineBounds(tv.layout.lineCount - 1, searchLine)
+    out[3] = (searchRowAt[1] + searchLine.bottom).toFloat()
+    out[0] = searchRowAt[0] + searchSpan[0]
+    out[2] = searchRowAt[0] + searchSpan[1]
+    return true
+}
+
+/** Centres a title by translation, read in the row's own coordinates: its width depends on a WhatsApp flag. */
+private fun centreTitle(row: ViewGroup, tv: TextView) {
+    if (tv.parent !== row || !wordsSpan(tv, searchSpan)) return
+    val shift = row.width / 2f - (tv.left + tv.translationX + (searchSpan[0] + searchSpan[1]) / 2f)
+    // Only on a mismatch: a re-bound title keeps its translation, and a sub-pixel write would invalidate every frame.
+    if (abs(shift) >= 1f) tv.translationX += shift
+}
+
+/** Fills [searchHug] with the capsule round a row's words, in screen px; false when nothing is showing. */
+private fun hugSearchWords(row: ViewGroup, w: SearchWords): Boolean {
+    if (w.title) {
+        centreTitle(row, w.main)
+        giveTitleRoom(row)
+    }
+    if (!wordsBox(w.main, searchHug)) return false
+    val sub = w.sub
+    if (sub != null && wordsBox(sub, searchBox)) {
+        searchHug[0] = minOf(searchHug[0], searchBox[0])
+        searchHug[1] = minOf(searchHug[1], searchBox[1])
+        searchHug[2] = maxOf(searchHug[2], searchBox[2])
+        searchHug[3] = maxOf(searchHug[3], searchBox[3])
+    }
+    val density = row.resources.displayMetrics.density
+    searchHug[0] -= SEARCH_CAPSULE_PAD_X_DP * density
+    searchHug[1] -= SEARCH_CAPSULE_PAD_Y_DP * density
+    searchHug[2] += SEARCH_CAPSULE_PAD_X_DP * density
+    searchHug[3] += SEARCH_CAPSULE_PAD_Y_DP * density
+    return true
+}
+
+/** A title takes its room as it attaches, before the list measures it, so no frame shows it unspaced. */
+private fun armSearchTitleRoom() {
+    if (searchResultListId == 0) return
+    ViewThemeDispatcher.onView { v ->
+        spaceSearchTitle(v)
+        false
+    }
+}
+
+private fun spaceSearchTitle(row: View) {
+    if ((row.parent as? View)?.id != searchResultListId) return
+    val group = row as? ViewGroup ?: return
+    if (searchWordsOf(group)?.title == true) giveTitleRoom(group)
+}
+
+/** The room is the title's own margins, which the list's layout manager counts like an item offset. */
+private fun giveTitleRoom(row: ViewGroup) {
+    val lp = row.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    val above = row.dp(SEARCH_TITLE_ABOVE_DP).toInt()
+    val below = row.dp(SEARCH_TITLE_BELOW_DP).toInt()
+    // Only on a mismatch: one build re-sets its margins on every bind, and a row from the pool already has them.
+    if (lp.topMargin == above && lp.bottomMargin == below) return
+    lp.topMargin = above
+    lp.bottomMargin = below
+    row.layoutParams = lp
+    logOnce("search title room: $above px above, $below px below")
+}
+
+/** The Ask pill is added in code to a stub's frame and has no id, so its parent names it. */
+private fun isSearchAsk(v: View): Boolean = armed && searchAskId != 0 && (v.parent as? View)?.id == searchAskId
+
+/** The pill takes a control's tint inside WDSButton's own shape, which the button's style pass rebuilds. */
+private fun tintSearchAsk(v: View) {
+    if (runCatching { tintWdsShape(v.background, chipTint(v)) }.getOrDefault(false)) logOnce("search ask pill on glass")
+}
+
+private fun armSearchAsk(app: Application) {
+    if (searchAskId == 0) return
+    // At attach too: the first style pass runs before the pill has a parent.
+    ViewThemeDispatcher.onView { v ->
+        if (isSearchAsk(v)) tintSearchAsk(v)
+        false
+    }
+    runCatching {
+        val cls = WaIds.clazz(app.classLoader, "com.whatsapp.ui.wds.components.button.WDSButton", "search ask pill")
+        if (cls != null) {
+            XposedHelpers.findAndHookMethod(
+                cls, "setupBackgroundStyle",
+                ColorStateList::class.java,
+                ColorStateList::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val v = param.thisObject as? View ?: return
+                        if (isSearchAsk(v)) tintSearchAsk(v)
+                    }
+                },
+            )
+        }
+    }.onFailure { XposedBridge.log("[$TAG] search ask hook threw: $it") }
 }
 
 private val searchRowAt = IntArray(2)

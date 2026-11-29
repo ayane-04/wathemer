@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wathemer.app.R
 import com.wathemer.app.settings.components.BitmapIcon
-import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.TickStyles
 
 // ── Mock icons ──────────────────────────────────────────────────────────
@@ -70,9 +69,10 @@ private fun OverflowIcon(tint: Color) {
 @Composable
 private fun PhotoPlaceholder(tint: Color) = BitmapIcon(R.drawable.ic_row_wallpaper, tint, 34.dp)
 
-/** Fine-grained for the chat scopes; every surface that previews Home shares HomeFull. */
+/** Fine-grained for the chat scopes; Home is HomeFull, or Home(focus) to dim every element but one. */
 sealed class WaPreviewKind {
     object HomeFull : WaPreviewKind()
+    data class Home(val focus: HomeFocus) : WaPreviewKind()
 
     object ChatBubbles : WaPreviewKind()
     object ChatHeader : WaPreviewKind()
@@ -84,18 +84,12 @@ sealed class WaPreviewKind {
     object Selection : WaPreviewKind()
 }
 
-/** Legacy entry: delegates to [LocalThemeSnapshot] for live updates. */
-@Composable
-fun WaPreview(kind: WaPreviewKind, prefs: Prefs, modifier: Modifier = Modifier) {
-    @Suppress("UNUSED_PARAMETER") prefs
-    WaPreview(kind, LocalThemeSnapshot.current.value, modifier)
-}
-
-/** The canonical entry: pass the snapshot from `LocalThemeSnapshot` so updates land live. */
+/** Pass the snapshot from `LocalThemeSnapshot` so updates land live. */
 @Composable
 fun WaPreview(kind: WaPreviewKind, snapshot: ThemeSnapshot, modifier: Modifier = Modifier) {
     when (kind) {
         WaPreviewKind.HomeFull       -> WaHomePreview(snapshot.toTokens(), HomeFocus.None, modifier)
+        is WaPreviewKind.Home        -> WaHomePreview(snapshot.toTokens(), kind.focus, modifier)
         WaPreviewKind.ChatBubbles    -> BubblesScope(snapshot, modifier)
         WaPreviewKind.ChatHeader     -> ChatHeaderScope(snapshot, modifier)
         WaPreviewKind.ChatInputBar   -> ComposeScope(snapshot, modifier)

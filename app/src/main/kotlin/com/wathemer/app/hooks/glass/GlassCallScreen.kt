@@ -3,6 +3,7 @@
 package com.wathemer.app.hooks.glass
 
 import android.content.res.ColorStateList
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -11,10 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.wathemer.app.glass.FrostDrawable
-import com.wathemer.app.glass.GlassBubblePane
-import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
-import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -116,43 +114,35 @@ internal fun callCardGlass(card: ViewGroup) {
     val d = card.resources.displayMetrics.density
     // The stock fill's own radius, read before the clear strips it; the card family default otherwise.
     val stockRadius = callCardBgRef?.get()?.let { readCornerRadius(it) }
-    val g = GlassBubblePane(host.context)
-    g.params = GlassParams(d).apply {
-        blurRadius = d * BLUR_DP
-        cornerRadius = stockRadius ?: (d * CARD_RADIUS_DP)
-        refractionEnabled = true
-        bevelFraction = BEVEL_FRACTION
-        depthRatio = DEPTH_RATIO
-        maxDisplacePx = d * DISPLACE_DP
-        fresnelStrength = 0.5f
-        tintColor = glassTintColor
-    }
-    g.tint = { glassTintColor }
-    g.backdrop = { bubbleBackdrop(g) }
-    g.placement = { bubblePlacement(g) }
-    g.dim = { 0f }
-    g.rimColor = glassTint(BUBBLE_RIM_ALPHA)
-    g.rimWidth = d
-    g.collect = { out -> collectCallCard(out) }
-    g.onGeometryChanged = { markWallpaperGeometryDirty() }
-    // Just under the card in its own parent: over the grid and header, never over the buttons.
-    host.addView(
-        g, host.indexOfChild(card).coerceAtLeast(0),
-        ViewGroup.MarginLayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ),
+    val gridId = res.waId("call_grid", pkg)
+    // Just under the card in its own parent: over the grid and header, never over the buttons; live over the grid's tiles.
+    TrackingPane(
+        host, card, "call card",
+        configure = {
+            downsample = DOWNSAMPLE
+            blurRadius = d * BLUR_DP
+            refractionEnabled = true
+            bevelFraction = BEVEL_FRACTION
+            depthRatio = DEPTH_RATIO
+            maxDisplacePx = d * DISPLACE_DP
+            fresnelStrength = 0.5f
+            tintColor = glassTintColor
+            ios = iosGlassFor(host)
+        },
+        rect = { out -> callCardRect(out) },
+        backdrop = { if (gridId != 0) host.findViewById<View>(gridId)?.takeIf { it.parent === host } else null },
+        radius = { stockRadius ?: (d * CARD_RADIUS_DP) },
     )
     XposedBridge.log("[$TAG] call card pane inserted (stockRadius=${stockRadius?.toInt() ?: -1}px)")
 }
 
-/** The pane rect is the content union plus one equal pad on all four sides, symmetric by construction. */
-private fun collectCallCard(out: RectList) {
-    if (callVideoLive) return
-    val card = callCardRef?.get() ?: return
-    if (!card.isShown || card.width <= 0 || card.height <= 0) return
+/** The pane rect is the content union plus one equal pad on all four sides, symmetric by construction; false while video is live. */
+private fun callCardRect(out: RectF): Boolean {
+    if (callVideoLive) return false
+    val card = callCardRef?.get() ?: return false
+    if (!card.isShown || card.width <= 0 || card.height <= 0) return false
     val bg = callCardBgRef?.get()
-    // Prevention, not correction: WA rebuilds the card per call type, so the clear rides the pre-draw collect.
+    // Prevention, not correction: WA rebuilds the card per call type, so the clear rides the per-frame read.
     if (bg != null && bg.background != null) {
         bg.setTag(callBgStashTag, bg.background)
         bg.background = null
@@ -171,34 +161,51 @@ private fun collectCallCard(out: RectList) {
         if (c.right > r) r = c.right
         if (c.bottom > b) b = c.bottom
     }
-    if (r <= l || b <= t) return
+    if (r <= l || b <= t) return false
     val pad = card.dp(CALL_CARD_PAD_DP)
     card.getLocationOnScreen(callAt)
-    out.add(
-        callAt[0] + l - pad,
-        callAt[1] + t - pad,
-        callAt[0] + r + pad,
-        callAt[1] + b + pad,
-    )
+    out.set(callAt[0] + l - pad, callAt[1] + t - pad, callAt[0] + r + pad, callAt[1] + b + pad)
     if (!callSymLogged) {
         callSymLogged = true
         XposedBridge.log(
             "[$TAG] call card pane: union=[$l,$t,$r,$b] pad=${pad.toInt()}px card=${card.width}x${card.height}",
         )
     }
+    return true
 }
 
 /** The More dialog: its own window, so its card frame wears the sheet stamp and the rows keep ripples only. */
 internal fun callMoreMenuGlass(label: View) {
-    val row = label.parent as? ViewGroup ?: return
-    val container = row.parent as? ViewGroup ?: return
+    // The rows' list by its id, however deep the label sits in its row.
+    val listId = label.resources.waId("menu_items_list", label.context.packageName)
+    var p: View? = label.parent as? View
+    var depth = 0
+    while (p != null && p.id != listId && depth < 5) {
+        p = p.parent as? View
+        depth++
+    }
+    val container = p as? ViewGroup ?: return
+    if (listId == 0 || container.id != listId) return
     if (container.getTag(callGlassTag) != null) return
     container.setTag(callGlassTag, true)
-    val d = label.resources.displayMetrics.density
-    var rows = 0
+    // Rows arrive over several passes, so each pass clears the ones it has not seen.
+    container.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> runCatching { clearMoreRows(v as ViewGroup) } }
+    container.post {
+        runCatching {
+            clearMoreRows(container)
+            frostMoreFrame(container)
+        }.onFailure { logOnce("call more menu threw: $it") }
+    }
+}
+
+private val moreRowTag = tagKey("wathemer-more-row")
+
+private fun clearMoreRows(container: ViewGroup) {
+    val d = container.resources.displayMetrics.density
     for (i in 0 until container.childCount) {
         val r = container.getChildAt(i) as? ViewGroup ?: continue
-        if (r.background == null) continue
+        if (r.getTag(moreRowTag) != null || r.background == null) continue
+        r.setTag(moreRowTag, true)
         // Radius read before the fill goes; the ripple keeps the touch feedback the fill carried.
         val radius = readCornerRadius(r) ?: (14f * d)
         val mask = GradientDrawable().apply {
@@ -208,16 +215,19 @@ internal fun callMoreMenuGlass(label: View) {
         r.background = RippleDrawable(
             ColorStateList.valueOf(0x2EFFFFFF), null, mask,
         )
-        rows++
         for (j in 0 until r.childCount) {
             val c = r.getChildAt(j)
             if (c is FrameLayout && c.background != null) {
-                runCatching { tintWdsShape(c.background, glassTint(CHIP_ALPHA)) }
+                runCatching { tintWdsShape(c.background, chipTint(c)) }
             }
         }
     }
+}
+
+private fun frostMoreFrame(container: ViewGroup) {
+    val d = container.resources.displayMetrics.density
     // The card is menu_card_frame above the rows' list; its own fill is the slab, and no other ancestor is touched.
-    val frameId = label.resources.waId("menu_card_frame", label.context.packageName)
+    val frameId = container.resources.waId("menu_card_frame", container.context.packageName)
     var frame: View? = container
     var hops = 0
     while (frame != null && frame.id != frameId && hops < 4) {
@@ -229,14 +239,16 @@ internal fun callMoreMenuGlass(label: View) {
         return
     }
     val radius = readCornerRadius(frame) ?: (d * CARD_RADIUS_DP)
+    // The call screen behind the dialog, from a snapshot of it, under the menus' scrim.
+    watchScreenSnap(frame)
     // Straight assignment, never clearBg: its keep-clear re-assert kills the stamp.
     frame.background = FrostDrawable(
-        frame, { host -> wallpaperRecordOf(host) },
-        radius, glassTintColor,
-        strokeWidth = frame.dp(1f), strokeColor = glassTint(CHIP_RIM_ALPHA),
-        ignorePadding = true,
+        frame, { host -> behindRecordOf(host) },
+        radius, menuFill(MENU_SCRIM),
+        strokeWidth = frame.dp(1f), strokeColor = if (IOS_STYLE) IOS_MENU_RIM else glassTint(CHIP_RIM_ALPHA),
+        ignorePadding = true, overContent = true,
     )
-    XposedBridge.log("[$TAG] call more menu: menu_card_frame frosted, $rows rows cleared to ripple")
+    XposedBridge.log("[$TAG] call more menu: menu_card_frame frosted, ${container.childCount} rows cleared to ripple")
 }
 
 /** Video went live: the stamp stops, so the card must get its own fill back or it floats bare over the feed. */

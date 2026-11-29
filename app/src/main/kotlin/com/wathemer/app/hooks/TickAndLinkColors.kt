@@ -3,8 +3,10 @@
 package com.wathemer.app.hooks
 
 import android.app.Application
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
+import android.graphics.drawable.Drawable
 import android.text.TextPaint
 import android.widget.ImageView
 import com.wathemer.app.hooks.dexkit.Deobfuscator
@@ -12,6 +14,7 @@ import com.wathemer.app.settings.prefs.Prefs
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
+import java.lang.reflect.Method
 
 private const val TAG = "WaThemer.TickLink"
 
@@ -63,6 +66,7 @@ object TickAndLinkColors {
             } else {
                 installTickHooks(statusId, statusIndicatorId, tickSeen, tickUnseen)
             }
+            installChatListTickHooks(app, classLoader, tickSeen, tickUnseen)
         }
 
         // ── Link color ──
@@ -115,6 +119,59 @@ object TickAndLinkColors {
         }.onFailure { XposedBridge.log("$TAG: setColorFilter(Int,Mode) hook FAILED: $it") }
 
         XposedBridge.log("$TAG: tick hooks armed (status=0x${statusId.toString(16)} statusIndicator=0x${statusIndicatorId.toString(16)})")
+    }
+
+    /** The chat list tints its tick inside the drawable its builders return, so no view-level tint call ever happens. */
+    private fun installChatListTickHooks(app: Application, classLoader: ClassLoader, tickSeen: Int, tickUnseen: Int) {
+        val res = app.resources
+        val pkg = app.packageName
+        fun drawable(name: String): Int = runCatching { res.getIdentifier(name, "drawable", pkg) }.getOrDefault(0)
+        val serverReceiveId = drawable("msg_status_server_receive")
+        val clientId = drawable("msg_status_client")
+        if (serverReceiveId == 0 || clientId == 0) {
+            HookLog.skip("TickAndLinkColors/chatList", "chat list receipt drawables unresolved")
+            return
+        }
+        val scheduleId = drawable("ic_schedule_small")
+        val (tinted, cached) = Deobfuscator.loadChatListTickMethods(app, classLoader, serverReceiveId, clientId)
+        if (tinted == null && cached == null) {
+            HookLog.skip("TickAndLinkColors/chatList", "status drawable builders unresolved")
+            return
+        }
+        tinted?.let { m ->
+            hookAfter(m) { p ->
+                val drawableId = p.args.getOrNull(1) as? Int ?: return@hookAfter
+                // The double tick's id stays out: Message info builds its ticks through this helper too.
+                if (drawableId != serverReceiveId && (scheduleId == 0 || drawableId != scheduleId)) return@hookAfter
+                retint(p, tickSeen, tickUnseen)
+            }
+        }
+        cached?.let { m -> hookAfter(m) { p -> retint(p, tickSeen, tickUnseen) } }
+        HookLog.arm("TickAndLinkColors/chatList", "tinted=${tinted?.name} cached=${cached?.name}")
+        Deobfuscator.saveCache()
+    }
+
+    private fun hookAfter(m: Method, after: (XC_MethodHook.MethodHookParam) -> Unit) {
+        runCatching {
+            XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) = after(p)
+            })
+        }.onFailure { XposedBridge.log("$TAG: ${m.declaringClass.name}.${m.name} hook FAILED: $it") }
+    }
+
+    /** The builders take a colour resource id, never a value; a read tick resolves to WhatsApp's blue. */
+    private fun retint(p: XC_MethodHook.MethodHookParam, tickSeen: Int, tickUnseen: Int) {
+        val ctx = p.args.getOrNull(0) as? Context ?: return
+        val colourRes = p.args.getOrNull(2) as? Int ?: return
+        val colour = runCatching { ctx.getColor(colourRes) }.getOrNull() ?: return
+        val tint = if (isTickReadColour(colour)) tickSeen else tickUnseen
+        if (tint == 0) return
+        val d = p.result as? Drawable ?: return
+        // Mutate first: a result the builder left untinted still shares its state with every other copy.
+        val own = d.mutate()
+        own.setTint(tint)
+        if (own !== d) p.result = own
+        HookLog.hit("TickAndLinkColors/chatList")
     }
 
     /** Hook the span base's updateDrawState, never setLinkTextColor: WA's span overwrites what that writes. */

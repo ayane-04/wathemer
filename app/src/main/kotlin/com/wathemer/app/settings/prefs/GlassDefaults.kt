@@ -66,6 +66,9 @@ object GlassDefaults {
     /** The tab pages' cards run on under the tab bar, which shows the list through its glass. */
     const val IMMERSIVE_NAV = false
 
+    /** Apple's glass instead of ours, on the surfaces it has reached; experimental. */
+    const val IOS_STYLE = false
+
     /** Surfaces assemble their lens as they appear. */
     const val ASSEMBLE = true
 

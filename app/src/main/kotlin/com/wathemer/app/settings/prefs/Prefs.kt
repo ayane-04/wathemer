@@ -300,6 +300,11 @@ class Prefs(
         get() = sp.getBoolean(KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
         set(value) { commitBoolean(KEY_GLASS_IMMERSIVE_NAV, value) }
 
+    /** Apple's glass instead of ours, on the surfaces it has reached; experimental. */
+    var glassIosStyle: Boolean
+        get() = sp.getBoolean(KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
+        set(value) { commitBoolean(KEY_GLASS_IOS_STYLE, value) }
+
     /** Surfaces assemble their lens as they appear rather than arriving whole. */
     var glassAssemble: Boolean
         get() = sp.getBoolean(KEY_GLASS_ASSEMBLE, GlassDefaults.ASSEMBLE)
@@ -717,7 +722,7 @@ class Prefs(
         const val QUOTE_BAR_COLOR       = "quote_bar_color"
         const val QUOTE_BG_COLOR        = "quote_bg_color"
         const val QUOTE_TEXT_COLOR      = "quote_text_color"
-        // Misc: the Chats page's Misc group (5 tokens).
+        // Misc: the Ticks page takes the two tick colours, the Misc page the other three.
         const val TICK_SEEN_COLOR       = "tick_seen_color"       // the blue double tick of a read message
         const val TICK_UNSEEN_COLOR     = "tick_unseen_color"     // the grey single tick of sent and double tick of delivered
         const val FORWARDED_LABEL_COLOR = "forwarded_label_color" // conversation_row_top_text_attribute
@@ -767,6 +772,7 @@ class Prefs(
         const val KEY_GLASS_LIVE_CLARITY = "glass_live_clarity"
         const val KEY_GLASS_NAV_DROPLET = "glass_nav_droplet"
         const val KEY_GLASS_IMMERSIVE_NAV = "glass_immersive_nav"
+        const val KEY_GLASS_IOS_STYLE = "glass_ios_style"
         const val KEY_GLASS_ASSEMBLE = "glass_assemble"
         const val KEY_GLASS_ONE_BLUR = "glass_one_blur"
         const val KEY_GLASS_SMALL_OPTICS = "glass_small_optics"
@@ -841,7 +847,7 @@ class Prefs(
             KEY_GLASS_GAMMA, KEY_GLASS_RIM, KEY_GLASS_RIM_WIDTH, KEY_GLASS_RIM_ANGLE,
             KEY_GLASS_BUBBLE_MERGE, KEY_GLASS_SATURATION,
             KEY_GLASS_HUED_TINT, KEY_GLASS_LINEAR_COPY, KEY_GLASS_EDGE_SHADOW, KEY_GLASS_GLOW, KEY_GLASS_BRIGHT_CAP, KEY_GLASS_EDGE_CLARITY,
-            KEY_GLASS_LIVE_CLARITY, KEY_GLASS_NAV_DROPLET, KEY_GLASS_IMMERSIVE_NAV, KEY_GLASS_ASSEMBLE,
+            KEY_GLASS_LIVE_CLARITY, KEY_GLASS_NAV_DROPLET, KEY_GLASS_IMMERSIVE_NAV, KEY_GLASS_IOS_STYLE, KEY_GLASS_ASSEMBLE,
             KEY_GLASS_ONE_BLUR, KEY_GLASS_SMALL_OPTICS, KEY_GLASS_POPUP_MORPH, KEY_GLASS_ROW_OPTICS,
             KEY_GLASS_SHAPED_BUBBLES, KEY_GLASS_STILL_SKIPS_SCROLL, KEY_GLASS_MEDIA_VIEWER,
         )

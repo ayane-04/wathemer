@@ -71,7 +71,7 @@ private fun dressWaeFilterRowNow(container: ViewGroup) {
         // Rounded on the outer side only, as theirs is, so the two halves still read as one pill.
         val radii = if (i == 0) floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r) else floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
         val fill = ShapeDrawable(RoundRectShape(radii, null, null)).apply {
-            paint.color = if (chosen) glassTint(CHIP_ALPHA_SELECTED) else Color.TRANSPARENT
+            paint.color = if (chosen) chipTint(half, CHIP_ALPHA_SELECTED) else Color.TRANSPARENT
         }
         half.background = InsetDrawable(fill, inset)
     }

@@ -1,4 +1,4 @@
-// The contact picker, the me tab's profile card, and the two search-bar components. One pane per
+// The contact picker, the me tab's profile card, the two search-bar components and the location screens' headers. One pane per
 // corner radius: a GlassBubblePane stamps every rect it draws with the same one.
 package com.wathemer.app.hooks.glass
 
@@ -75,6 +75,7 @@ internal fun pickerGlass(root: ViewGroup) {
             maxDisplacePx = d * DISPLACE_DP
             fresnelStrength = 0.5f
             tintColor = glassTintColor
+            ios = iosGlassFor(host)
         }
         g.tint = { glassTintColor }
         g.backdrop = { bubbleBackdrop(g) }
@@ -149,7 +150,8 @@ private fun collectPickerCards(out: RectList) {
             list.resources.waId("menuitem_new_group_row", pkg),
             list.resources.waId("menuitem_new_contact_row", pkg),
             list.resources.waId("menuitem_new_communities_row", pkg),
-            list.resources.waId("menuitem_new_broadcast", pkg),
+            list.resources.waId("menuitem_new_event_row", pkg),
+            list.resources.waId("menuitem_new_status_row", pkg),
         ).filter { it != 0 }.toIntArray()
         pickerFooterId = list.resources.waId("header_footer_row", pkg)
         pickerSelectorId = list.resources.waId("contact_selector", pkg)
@@ -434,6 +436,7 @@ internal fun ensureMeTabCard(container: View) {
         maxDisplacePx = d * DISPLACE_DP
         fresnelStrength = 0.5f
         tintColor = glassTintColor
+        ios = iosGlassFor(host)
     }
     g.tint = { glassTintColor }
     g.backdrop = { bubbleBackdrop(g) }
@@ -509,6 +512,110 @@ private val wdsOwnerAt = IntArray(2)
 
 internal val wdsBarTag = tagKey("wathemer-wds-search-bar")
 
+private val locationBarTag = tagKey("wathemer-location-search-bar")
+
+private val locationBandAt = IntArray(2)
+
+private val locationBandAbrAt = IntArray(2)
+
+/** The send-location root paints the accent colour, which shows once the bar's fill is cleared. */
+internal fun armLocationHeader(anchor: View) {
+    val res = anchor.resources
+    val pkg = anchor.context.packageName
+    val mainId = res.waId("main", pkg)
+    val barId = res.waId("wds_search_bar", pkg)
+    if (mainId == 0 || barId == 0) return
+    anchor.rootView?.findViewById<View>(mainId)?.let { clearBg(it, "send location root") }
+    // A band is the wallpaper's blur; with no wallpaper it would be a grey wash.
+    if (wallpaperUnderlay(anchor).isEmpty()) return
+    anchor.rootView?.findViewById<View>(barId)?.setTag(locationBarTag, true)
+}
+
+/** One band per window from the top edge to the bar's bottom, kept in folderBands so the capsule's tint splits with it. */
+private fun syncLocationBand(bar: View, label: String = "send location") {
+    if (bar.width <= 0 || bar.height <= 0 || actionBarRootId == 0) return
+    val abr = bar.rootView?.findViewById<View>(actionBarRootId) as? FrameLayout ?: return
+    bar.getLocationOnScreen(locationBandAt)
+    abr.getLocationOnScreen(locationBandAbrAt)
+    val total = locationBandAt[1] - locationBandAbrAt[1] + bar.height
+    if (total <= 0) return
+    var band = folderBands[abr]?.get()
+    if (band == null || band.parent !== abr) {
+        val under = wallpaperUnderlay(abr)
+        if (under.isEmpty()) return
+        band = GlassView(abr.context).apply {
+            underlay = under
+            params.apply {
+                downsample = DOWNSAMPLE
+                blurRadius = abr.dp(BLUR_DP)
+                refractionEnabled = true
+                // With the SDF expanded there is no bevel to size; a nominal hairline keeps depth and displacement at zero.
+                bevelFraction = 0f
+                bevelThickness = 1f
+                depthRatio = DEPTH_RATIO
+                maxDisplacePx = abr.dp(DISPLACE_DP)
+                fresnelStrength = 0.5f
+                cornerRadius = 0f
+                // Full-bleed panel; a rim here would outline the screen.
+                rimEnabled = false
+                edgeExpandLeft = 8f
+                edgeExpandTop = 8f
+                edgeExpandRight = 8f
+                edgeExpandBottom = 8f
+            }
+        }
+        // Directly after the wallpaper and its dim, or the band hides behind them.
+        var insertAt = 0
+        for (i in 0 until abr.childCount) {
+            val c = abr.getChildAt(i)
+            if (c === under.firstOrNull() || (under.size > 1 && c === under[1])) insertAt = i + 1
+        }
+        if (insertAt == 0) logOnce("$label band: wallpaper views are not children of action_bar_root")
+        abr.addView(
+            band, insertAt,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, total).apply {
+                gravity = Gravity.TOP
+            },
+        )
+        folderBands[abr] = WeakReference(band)
+        XposedBridge.log("[$TAG] $label band inserted at $insertAt (${total}px)")
+    }
+    val tint = glassTint(convBandAlpha())
+    if (band.params.tintColor != tint) band.params.tintColor = tint
+    val lp = band.layoutParams as? FrameLayout.LayoutParams ?: return
+    if (lp.height != total) {
+        lp.height = total
+        band.layoutParams = lp
+    }
+}
+
+/** Both variants of the live location map; they share one layout. */
+private const val LIVE_LOCATION_ACTIVITY = "com.whatsapp.group.product.location.GroupChatLiveLocations"
+
+/** The live location map reaches no card, folder or bar-holder path, so its bar would sit bare on the wallpaper. */
+internal fun armLiveLocationHeader(toolbar: View) {
+    val bar = toolbar as? ViewGroup ?: return
+    if (activityOf(bar)?.javaClass?.name?.startsWith(LIVE_LOCATION_ACTIVITY) != true) return
+    logOnce("live location header armed")
+    val sync = Runnable { runCatching { syncLiveLocationHeader(bar) }.onFailure { logOnce("live location header threw: $it") } }
+    armSearchLayoutDriver(bar) { sync.run() }
+    sync.run()
+}
+
+/** WaThemer's own style takes the pages' folder header; iOS style takes circles, as the other iOS headers have. */
+private fun syncLiveLocationHeader(bar: ViewGroup) {
+    if (!IOS_STYLE) {
+        ensureFolderHeader(bar, "live location map")
+        return
+    }
+    syncLocationBand(bar, "live location map")
+    val content = bar.rootView?.findViewById<View>(android.R.id.content) as? FrameLayout ?: return
+    // Under the column holding the bar, so the bar's own icons draw over the circles.
+    var column: View = bar
+    while (column.parent !== content) column = column.parent as? View ?: return
+    syncHeaderButtons(content, bar, null, column)
+}
+
 /** A band behind this header means the capsule takes the remainder of the tint, not all of it. */
 private fun headerBandBehind(bar: View): Boolean {
     val abrId = bar.resources.waId("action_bar_root", bar.context.packageName)
@@ -560,6 +667,7 @@ internal fun syncSearchViewGlass(field: View) {
     clearSearchViewFills(field)
     glass.params.tintColor =
         glassTint(if (headerBandBehind(host)) pickerPillAlpha() else TINT_ALPHA)
+    glass.params.ios = iosGlassFor(host)
 
     // The host's box sideways, not the field's: WhatsApp leaves the field flush left with a wide end margin.
     val side = host.dp(CARD_INSET_DP).toInt()
@@ -621,6 +729,10 @@ internal fun armWdsSearchBar(bar: FrameLayout, why: String) {
 
 /** One GlassView capsule per WDSSearchBar, keyed on the component; it swaps a toolbar and a search view, and a stamped rect's light pass would not match a real pill. */
 internal fun syncWdsSearchBar(bar: FrameLayout) {
+    // First, so the capsule's tint below already sees the band.
+    if (bar.getTag(locationBarTag) != null) {
+        runCatching { syncLocationBand(bar) }.onFailure { logOnce("send location band threw: $it") }
+    }
     if (bar.width <= 0 || bar.height <= 0) return
     val res = bar.resources
     val pkg = bar.context.packageName
@@ -673,6 +785,7 @@ internal fun syncWdsSearchBar(bar: FrameLayout) {
         XposedBridge.log("[$TAG] wds search capsule inserted on " + name)
     }
     if (glass.visibility != View.VISIBLE) glass.visibility = View.VISIBLE
+    glass.params.ios = iosGlassFor(bar)
     // A backdrop only if it reaches up here: sampled at our own position, a lower list reads black.
     val list = bar.rootView?.findViewById<View>(android.R.id.list)
     if (list != null) {

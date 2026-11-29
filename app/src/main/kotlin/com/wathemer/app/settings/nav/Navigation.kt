@@ -6,33 +6,6 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 
-/** Every settings screen. Keep this exhaustive: MainActivity's when over it flags any screen missing a destination. */
-enum class Screen {
-    CategoryList,
-
-    // Colours: the three globals and the presets on the root, three sub-pages beside them
-    GlobalColors,
-    GlobalColorsUnread,         // Unread accent + Unread count text
-    GlobalColorsToolbar,        // Selection-mode (action-mode) bar: bg + icons + count text + close ripple
-    StatusBar,                  // system status-bar theming only
-
-    // Wallpaper and glass; glass refracts the wallpaper and needs one to draw
-    Wallpaper,                  // custom wallpaper: toggle / pick / dim / blur, and the chat wallpapers row
-    LiquidGlass,                // the glass engine: master toggle + tuning
-    ChatWallpapers,             // one chat, its own image, dim and blur; entries arrive from WhatsApp's chat menu
-
-    // One page each, sectioned
-    Homescreen,
-    Chat,
-    ChatBubbleShapes,          // combined per-side bubble-shape picker (tap-to-enter)
-    ChatTickStyles,            // receipt tick style picker (tap-to-enter)
-
-    Extras,
-    Themes,
-    ThemeStore,
-    Updates,
-}
-
 /** In-memory nav stack on a SnapshotStateList. Must stay behind [rememberNavController]'s saver or rotation drops the user back to the root. */
 class NavController(initial: List<Screen> = listOf(Screen.CategoryList)) {
     // Never empty (current reads last()): a garbage restore falls back to the root instead of throwing.
@@ -41,9 +14,13 @@ class NavController(initial: List<Screen> = listOf(Screen.CategoryList)) {
 
     val current: Screen get() = _stack.last()
 
+    val depth: Int get() = _stack.size
+
     fun canPop(): Boolean = _stack.size > 1
 
     fun push(screen: Screen) {
+        // A second tap before the first frame would stack the same page twice.
+        if (_stack.last() == screen) return
         _stack.add(screen)
     }
 
@@ -61,7 +38,10 @@ class NavController(initial: List<Screen> = listOf(Screen.CategoryList)) {
         _stack.addAll(next)
     }
 
-    /** Snapshot for [NavSaver]. A copy, so the saver cannot hand out the live list. */
+    /** Opens a page over its own parents, so back walks up the tree instead of to wherever the user came from. */
+    fun open(target: Screen) = replaceAll(target.chain)
+
+    /** The stack for [NavSaver] and the page switch. A copy, so neither can hand out the live list. */
     internal fun snapshot(): List<Screen> = _stack.toList()
 }
 
