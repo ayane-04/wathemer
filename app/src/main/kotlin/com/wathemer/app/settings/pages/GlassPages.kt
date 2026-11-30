@@ -1,4 +1,4 @@
-// The Liquid Glass pages: the page with its switches, and Surface, Edges, Effects and Advanced.
+// The Liquid Glass pages: the page with its switches, and Surface, Edges, Effects and Advanced; Tab order has its own file.
 package com.wathemer.app.settings.pages
 
 import androidx.compose.runtime.Composable
@@ -59,16 +59,16 @@ fun LiquidGlassPage() {
                     }
                     iosStyle.set(want)
                 },
-                note = { if (iosStyle.value) IosStyleNote else null },
             )
             switchRow(Setting.GLASS_IMMERSIVE_NAVBAR, checked = { immersiveNav.value }, onCheckedChange = { immersiveNav.set(it) })
         }
         group {
             pageRow(Screen.GlassSurface)
-            pageRow(Screen.GlassEdges)
+            pageRow(Screen.GlassEdges, dimmed = { iosStyle.value && EdgesKeys.all { it in Prefs.NEW_STYLE_IGNORED } })
         }
         group {
             pageRow(Screen.GlassEffects, compact = true, glyph = false)
+            pageRow(Screen.GlassTabOrder, summary = { tabOrderSummary(prefs, iosStyle.value) }, compact = true, glyph = false)
             pageRow(Screen.GlassAdvanced, state = { AdvancedCount }, compact = true, glyph = false)
         }
         // Warning only: tokens still save, glass-owned surfaces ignore them.
@@ -76,7 +76,17 @@ fun LiquidGlassPage() {
     }
 }
 
-private const val IosStyleNote = "In this mode Backdrop blur sets the most blur the glass gets and Corner radius sets the corners. The other sliders only change the blur behind the headers, the menus and the photo viewer."
+/** The Edges page's controls, so its row fades only while New Glass Style ignores every one of them. */
+private val EdgesKeys = listOf(
+    Prefs.KEY_GLASS_DISPLACE, Prefs.KEY_GLASS_EDGE_CLARITY, Prefs.KEY_GLASS_LIVE_CLARITY, Prefs.KEY_GLASS_RIM,
+    Prefs.KEY_GLASS_RIM_WIDTH, Prefs.KEY_GLASS_RIM_ANGLE, Prefs.KEY_GLASS_BEVEL, Prefs.KEY_GLASS_EDGE_SHADOW,
+)
+
+/** Shown under a page that greys out controls for New Glass Style. */
+private const val GreyedNote = "Greyed out settings don't apply to New Glass Style."
+
+/** True for a control New Glass Style ignores while that style is on. */
+private fun greyed(prefs: Prefs, key: String): Boolean = prefs.glassIosStyle && key in Prefs.NEW_STYLE_IGNORED
 
 // Counted from the registry, so a control added there cannot leave this number behind.
 private val AdvancedCount = Setting.entries.count { it.screen == Screen.GlassAdvanced }.toString()
@@ -129,16 +139,21 @@ fun GlassSurfacePage() {
     val glow = rememberPref({ prefs.glassGlow }, { prefs.glassGlow = it })
     TonalPage(Screen.GlassSurface) {
         group {
-            glassSlider(Setting.SURFACE_BACKDROP_BLUR, blur, 4f..40f, 35) { "${it.toInt()}" }
+            glassSlider(Setting.SURFACE_BACKDROP_BLUR, blur, 4f..40f, 35, greyed(prefs, Prefs.KEY_GLASS_BLUR)) { "${it.toInt()}" }
             // Shown as a share of the slider, not of an alpha byte.
-            glassSlider(Setting.SURFACE_TINT_STRENGTH, tint, 0f..80f, 79) { "${(it / 80f * 100f).roundToInt()}%" }
-            glassSwitch(Setting.SURFACE_TINT_FOLLOWS, hued)
-            glassSlider(Setting.SURFACE_DIM_BRIGHT_AREAS, brightCap, 0f..100f, 99) { offOr(it, "%") }
-            glassSlider(Setting.SURFACE_CORNER_RADIUS, radius, 0f..40f, 39) { "${it.toInt()}" }
-            glassSlider(Setting.SURFACE_COLOUR, saturation, 100f..200f, 99) { if (it.toInt() == 100) "Off" else "${it.toInt()}%" }
-            glassSlider(Setting.SURFACE_BACKDROP_CONTRAST, gamma, 30f..100f, 69) { if (it.toInt() == 100) "Off" else "${it.toInt()}%" }
-            glassSlider(Setting.SURFACE_GLOW, glow, 0f..100f, 99) { offOr(it, "%") }
+            glassSlider(Setting.SURFACE_TINT_STRENGTH, tint, 0f..80f, 79, greyed(prefs, Prefs.KEY_GLASS_TINT)) { "${(it / 80f * 100f).roundToInt()}%" }
+            glassSwitch(Setting.SURFACE_TINT_FOLLOWS, hued, greyed(prefs, Prefs.KEY_GLASS_HUED_TINT))
+            glassSlider(Setting.SURFACE_DIM_BRIGHT_AREAS, brightCap, 0f..100f, 99, greyed(prefs, Prefs.KEY_GLASS_BRIGHT_CAP)) { offOr(it, "%") }
+            glassSlider(Setting.SURFACE_CORNER_RADIUS, radius, 0f..40f, 39, greyed(prefs, Prefs.KEY_GLASS_RADIUS)) { "${it.toInt()}" }
+            glassSlider(Setting.SURFACE_COLOUR, saturation, 100f..200f, 99, greyed(prefs, Prefs.KEY_GLASS_SATURATION)) {
+                if (it.toInt() == 100) "Off" else "${it.toInt()}%"
+            }
+            glassSlider(Setting.SURFACE_BACKDROP_CONTRAST, gamma, 30f..100f, 69, greyed(prefs, Prefs.KEY_GLASS_GAMMA)) {
+                if (it.toInt() == 100) "Off" else "${it.toInt()}%"
+            }
+            glassSlider(Setting.SURFACE_GLOW, glow, 0f..100f, 99, greyed(prefs, Prefs.KEY_GLASS_GLOW)) { offOr(it, "%") }
         }
+        note("greyed") { if (prefs.glassIosStyle) NoteRow(GreyedNote) }
     }
 }
 
@@ -155,15 +170,16 @@ fun GlassEdgesPage() {
     val edgeShadow = rememberPref({ prefs.glassEdgeShadow }, { prefs.glassEdgeShadow = it })
     TonalPage(Screen.GlassEdges) {
         group {
-            glassSlider(Setting.EDGES_EDGE_REFRACTION, displace, 0f..60f, 59) { offOr(it, "") }
-            glassSlider(Setting.EDGES_EDGE_CLARITY, clarity, 0f..100f, 99) { offOr(it, "%") }
-            glassSwitch(Setting.EDGES_EDGE_CLARITY_LIVE, liveClarity)
-            glassSlider(Setting.EDGES_HIGHLIGHT_STRENGTH, rim, 0f..100f, 99) { offOr(it, "%") }
-            glassSlider(Setting.EDGES_HIGHLIGHT_WIDTH, rimWidth, 1f..4f, 2) { "${it.toInt()}" }
-            glassSlider(Setting.EDGES_HIGHLIGHT_ANGLE, rimAngle, 0f..360f, 71) { "${it.toInt()}°" }
-            glassSlider(Setting.EDGES_BEVEL_WIDTH, bevel, 5f..40f, 34) { "${it.toInt()}%" }
-            glassSlider(Setting.EDGES_EDGE_SHADOW, edgeShadow, 0f..30f, 29) { offOr(it, "%") }
+            glassSlider(Setting.EDGES_EDGE_REFRACTION, displace, 0f..60f, 59, greyed(prefs, Prefs.KEY_GLASS_DISPLACE)) { offOr(it, "") }
+            glassSlider(Setting.EDGES_EDGE_CLARITY, clarity, 0f..100f, 99, greyed(prefs, Prefs.KEY_GLASS_EDGE_CLARITY)) { offOr(it, "%") }
+            glassSwitch(Setting.EDGES_EDGE_CLARITY_LIVE, liveClarity, greyed(prefs, Prefs.KEY_GLASS_LIVE_CLARITY))
+            glassSlider(Setting.EDGES_HIGHLIGHT_STRENGTH, rim, 0f..100f, 99, greyed(prefs, Prefs.KEY_GLASS_RIM)) { offOr(it, "%") }
+            glassSlider(Setting.EDGES_HIGHLIGHT_WIDTH, rimWidth, 1f..4f, 2, greyed(prefs, Prefs.KEY_GLASS_RIM_WIDTH)) { "${it.toInt()}" }
+            glassSlider(Setting.EDGES_HIGHLIGHT_ANGLE, rimAngle, 0f..360f, 71, greyed(prefs, Prefs.KEY_GLASS_RIM_ANGLE)) { "${it.toInt()}°" }
+            glassSlider(Setting.EDGES_BEVEL_WIDTH, bevel, 5f..40f, 34, greyed(prefs, Prefs.KEY_GLASS_BEVEL)) { "${it.toInt()}%" }
+            glassSlider(Setting.EDGES_EDGE_SHADOW, edgeShadow, 0f..30f, 29, greyed(prefs, Prefs.KEY_GLASS_EDGE_SHADOW)) { offOr(it, "%") }
         }
+        note("greyed") { if (prefs.glassIosStyle) NoteRow(GreyedNote) }
     }
 }
 
@@ -187,10 +203,11 @@ fun GlassEffectsPage() {
             glassSwitch(Setting.EFFECTS_SURFACES_ASSEMBLE, assemble)
             glassSwitch(Setting.EFFECTS_MERGE_GROUPED_MESSAGES, merge)
             glassSwitch(Setting.EFFECTS_GLASS_FILLS_SHAPED_BUBBLES, shapedBubbles)
-            glassSwitch(Setting.EFFECTS_OPTICS_SELECTED_CHAT, rowOptics)
-            glassSwitch(Setting.EFFECTS_OPTICS_SMALL_CONTROLS, smallOptics)
+            glassSwitch(Setting.EFFECTS_OPTICS_SELECTED_CHAT, rowOptics, greyed(prefs, Prefs.KEY_GLASS_ROW_OPTICS))
+            glassSwitch(Setting.EFFECTS_OPTICS_SMALL_CONTROLS, smallOptics, greyed(prefs, Prefs.KEY_GLASS_SMALL_OPTICS))
             glassSwitch(Setting.EFFECTS_GLASS_ON_PHOTO_VIEWER, mediaViewer)
         }
+        note("greyed") { if (prefs.glassIosStyle) NoteRow(GreyedNote) }
     }
 }
 
@@ -217,14 +234,18 @@ private fun GroupScope.glassSlider(
     value: PrefValue<Int>,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
+    greyed: Boolean = false,
     valueLabel: (Float) -> String,
 ) {
     // roundToInt, never toInt (snap lands under the tick, truncation stalls the handle); valueLabel's toInt is exact.
-    sliderRow(setting, value = { value.value.toFloat() }, onValueChange = { value.set(it.roundToInt()) }, range = range, steps = steps, valueLabel = valueLabel)
+    sliderRow(
+        setting, value = { value.value.toFloat() }, onValueChange = { value.set(it.roundToInt()) }, range = range, steps = steps,
+        valueLabel = valueLabel, enabled = { !greyed },
+    )
 }
 
-private fun GroupScope.glassSwitch(setting: Setting, value: PrefValue<Boolean>) {
-    switchRow(setting, checked = { value.value }, onCheckedChange = { value.set(it) })
+private fun GroupScope.glassSwitch(setting: Setting, value: PrefValue<Boolean>, greyed: Boolean = false) {
+    switchRow(setting, checked = { value.value }, onCheckedChange = { value.set(it) }, enabled = { !greyed })
 }
 
 private fun offOr(v: Float, unit: String) = if (v.toInt() == 0) "Off" else "${v.toInt()}$unit"

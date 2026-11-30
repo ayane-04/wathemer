@@ -66,6 +66,7 @@ import com.wathemer.app.settings.pages.GlassAdvancedPage
 import com.wathemer.app.settings.pages.GlassEdgesPage
 import com.wathemer.app.settings.pages.GlassEffectsPage
 import com.wathemer.app.settings.pages.GlassSurfacePage
+import com.wathemer.app.settings.pages.GlassTabOrderPage
 import com.wathemer.app.settings.pages.HomeBottomNavPage
 import com.wathemer.app.settings.pages.HomeChatListPage
 import com.wathemer.app.settings.pages.HomeFabPage
@@ -240,6 +241,7 @@ private fun Route(screen: Screen) {
         Screen.GlassEdges          -> GlassEdgesPage()
         Screen.GlassEffects        -> GlassEffectsPage()
         Screen.GlassAdvanced       -> GlassAdvancedPage()
+        Screen.GlassTabOrder       -> GlassTabOrderPage()
 
         Screen.Extras              -> ExtrasPage()
         Screen.ExtrasFonts         -> ExtrasFontsPage()

@@ -305,6 +305,11 @@ class Prefs(
         get() = sp.getBoolean(KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
         set(value) { commitBoolean(KEY_GLASS_IOS_STYLE, value) }
 
+    /** The home tabs' order, kept on this phone: a theme never moves someone's tabs. */
+    var glassTabOrder: String
+        get() = sp.getString(KEY_GLASS_TAB_ORDER, "") ?: ""
+        set(value) { commitStringOrRemove(KEY_GLASS_TAB_ORDER, value.ifBlank { null }) }
+
     /** Surfaces assemble their lens as they appear rather than arriving whole. */
     var glassAssemble: Boolean
         get() = sp.getBoolean(KEY_GLASS_ASSEMBLE, GlassDefaults.ASSEMBLE)
@@ -773,6 +778,7 @@ class Prefs(
         const val KEY_GLASS_NAV_DROPLET = "glass_nav_droplet"
         const val KEY_GLASS_IMMERSIVE_NAV = "glass_immersive_nav"
         const val KEY_GLASS_IOS_STYLE = "glass_ios_style"
+        const val KEY_GLASS_TAB_ORDER = "glass_tab_order"
         const val KEY_GLASS_ASSEMBLE = "glass_assemble"
         const val KEY_GLASS_ONE_BLUR = "glass_one_blur"
         const val KEY_GLASS_SMALL_OPTICS = "glass_small_optics"
@@ -850,6 +856,13 @@ class Prefs(
             KEY_GLASS_LIVE_CLARITY, KEY_GLASS_NAV_DROPLET, KEY_GLASS_IMMERSIVE_NAV, KEY_GLASS_IOS_STYLE, KEY_GLASS_ASSEMBLE,
             KEY_GLASS_ONE_BLUR, KEY_GLASS_SMALL_OPTICS, KEY_GLASS_POPUP_MORPH, KEY_GLASS_ROW_OPTICS,
             KEY_GLASS_SHAPED_BUBBLES, KEY_GLASS_STILL_SKIPS_SCROLL, KEY_GLASS_MEDIA_VIEWER,
+        )
+
+        /** The glass controls New Glass Style ignores: its pages grey them out and WhatsApp takes their shipped values. */
+        val NEW_STYLE_IGNORED: Set<String> = setOf(
+            KEY_GLASS_TINT, KEY_GLASS_HUED_TINT, KEY_GLASS_BRIGHT_CAP, KEY_GLASS_SATURATION, KEY_GLASS_GAMMA, KEY_GLASS_GLOW,
+            KEY_GLASS_DISPLACE, KEY_GLASS_EDGE_CLARITY, KEY_GLASS_LIVE_CLARITY, KEY_GLASS_RIM, KEY_GLASS_RIM_WIDTH,
+            KEY_GLASS_RIM_ANGLE, KEY_GLASS_BEVEL, KEY_GLASS_EDGE_SHADOW, KEY_GLASS_ROW_OPTICS, KEY_GLASS_SMALL_OPTICS,
         )
 
         /** Every key an imported theme may touch. A key missing here is unreachable from a theme file, which is the whole guarantee. */

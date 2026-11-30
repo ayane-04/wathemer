@@ -112,11 +112,12 @@ object GlassHook {
             } catch (t: Throwable) {
                 HookLog.fail("glass/scrollEdge", t)
             }
-            try {
-                GlassTabOrder.install(app)
-            } catch (t: Throwable) {
-                HookLog.fail("glass/tabOrder", t)
-            }
+        }
+        // Either style: the order is the user's, and New Glass Style only decides what an untouched one means.
+        try {
+            GlassTabOrder.install(app)
+        } catch (t: Throwable) {
+            HookLog.fail("glass/tabOrder", t)
         }
         val pkg = app.packageName
 

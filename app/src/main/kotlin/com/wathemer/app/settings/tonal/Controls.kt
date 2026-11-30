@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -147,21 +148,27 @@ fun TonalSlider(
     steps: Int,
     valueLabel: (Float) -> String,
     dragging: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val label = valueLabel(value)
     val interaction = remember { MutableInteractionSource() }
     val dragged by interaction.collectIsDraggedAsState()
     val pressed by interaction.collectIsPressedAsState()
+    // Off draws in the on colours, so the dim alone says it, as a page whose switch is off does.
     val colors = SliderDefaults.colors(
         thumbColor = TonalColors.Coral,
         activeTrackColor = TonalColors.Coral,
         inactiveTrackColor = TonalColors.Track,
+        disabledThumbColor = TonalColors.Coral,
+        disabledActiveTrackColor = TonalColors.Coral,
+        disabledInactiveTrackColor = TonalColors.Track,
     )
     // The handle is taller than the track and the tile pads for the track, so the handle's overhang comes off the paddings.
     val overhang = (TonalDims.SliderHandleHeight - TonalDims.SliderTrack) / 2
     Column(
         Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else TonalDims.DimmedAlpha)
             .padding(
                 start = TonalDims.SliderPadH,
                 top = TonalDims.SliderPadTop,
@@ -184,6 +191,7 @@ fun TonalSlider(
                     contentDescription = setting.title
                     stateDescription = label
                 },
+            enabled = enabled,
             colors = colors,
             interactionSource = interaction,
             steps = steps,
@@ -259,16 +267,17 @@ private fun SliderBubble(label: String, shown: State<Float>) {
     )
 }
 
-/** One slider tile; the page keeps the value and the rounding. */
+/** One slider tile; the page keeps the value and the rounding, and [enabled] false dims it and takes no touch. */
 fun GroupScope.sliderRow(
     setting: Setting,
     value: () -> Float,
     onValueChange: (Float) -> Unit,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
+    enabled: () -> Boolean = { true },
     valueLabel: (Float) -> String,
 ) {
-    tile(setting, setting) { TonalSlider(setting, value(), onValueChange, range, steps, valueLabel) }
+    tile(setting, setting) { TonalSlider(setting, value(), onValueChange, range, steps, valueLabel, enabled = enabled()) }
 }
 
 // ── Preset tiles ──

@@ -129,6 +129,10 @@ fun Shot00_Routed_GlassEffects() = RootHost(Screen.GlassEffects)
 @Composable
 fun Shot00_Routed_GlassAdvanced() = RootHost(Screen.GlassAdvanced)
 
+@Preview(name = "00 routed GlassTabOrder", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_GlassTabOrder() = RootHost(Screen.GlassTabOrder)
+
 @Preview(name = "00 routed Extras", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_Routed_Extras() = RootHost(Screen.Extras)

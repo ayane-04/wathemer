@@ -53,7 +53,8 @@ object ThemeHook {
             "[$TAG] reloadColors: remote store ${xprefs.all.size} keys " +
             "-> primary=#%08x bg=#%08x text=#%08x".format(primary, background, text)
         )
-        ColorMap.rebuild(primary, background, text)
+        // Glass frosts the selected chip and the tab pill; only solid ones need their label toned.
+        ColorMap.rebuild(primary, background, text, solidContainers = !xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false))
     }
 
     /** Substitution takes its seed set from the foreground Activity, set before that Activity inflates anything. */

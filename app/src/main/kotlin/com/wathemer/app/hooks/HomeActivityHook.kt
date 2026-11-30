@@ -137,7 +137,12 @@ object HomeActivityHook {
         hookBgWallpaperAware("bottom_nav_container", navbarBg, wallpaperEnabled, pkg, res)
         hookBgWallpaperAware("bottom_nav_divider", navbarDivider, wallpaperEnabled, pkg, res)
         hookBg("navigation_bar_item_active_indicator_view", tabActivePill, pkg, res)
-        hookIcon("navigation_bar_item_icon_view", tabIcon, pkg, res)
+        // With glass off, a pill in its own colour can hide the toned label, so the text colour takes over when it reads there.
+        val textToken = xprefs.getInt(Prefs.KEY_TEXT, 0)
+        val pillIcon = if (tabIcon == 0 && tabActivePill != 0 && textToken != 0 &&
+            !xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false) && ColorMap.contrastRatio(textToken, tabActivePill) >= 3f
+        ) textToken else tabIcon
+        hookIcon("navigation_bar_item_icon_view", pillIcon, pkg, res)
         hookText("navigation_bar_item_large_label_view", tabActiveLbl, pkg, res)
         hookText("navigation_bar_item_small_label_view", tabInactiveLbl, pkg, res)
 

@@ -5,9 +5,12 @@ package com.wathemer.app.hooks.glass
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.Log
 import android.view.View
@@ -122,16 +125,48 @@ internal object GlassNavRow {
             dr.draw(c)
             return
         }
+        // A vector's alpha reaches the render thread only when the frame syncs, after the lift is undone, so a recorded draw takes a picture.
+        if (c.isHardwareAccelerated && dr.current !is BitmapDrawable) {
+            liftedPicture(dr, own)?.let { c.drawBitmap(it, null, dr.bounds, picturePaint) }
+            return
+        }
+        lifted(dr, own) { dr.draw(c) }
+    }
+
+    private inline fun lifted(dr: Drawable, own: Int, draw: () -> Unit) {
         val cb = dr.callback
         dr.callback = null
         val a = dr.alpha
         dr.alpha = own
         try {
-            dr.draw(c)
+            draw()
         } finally {
             dr.alpha = a
             dr.callback = cb
         }
+    }
+
+    /** One software picture per icon state, at twice its size so the lens's magnifying stays sharp; a running animation redraws each time. */
+    private val pictures = WeakHashMap<Drawable, Bitmap>()
+
+    private val picturePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+    private fun liftedPicture(dr: Drawable, own: Int): Bitmap? {
+        val b = dr.bounds
+        if (b.width() <= 0 || b.height() <= 0) return null
+        val key = dr.current
+        val w = b.width() * PICTURE_SCALE
+        val h = b.height() * PICTURE_SCALE
+        val cached = pictures[key]?.takeIf { it.width == w && it.height == h && !it.isRecycled }
+        if (cached != null && (key as? Animatable)?.isRunning != true) return cached
+        val bmp = cached ?: runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+        bmp.eraseColor(0)
+        val pc = Canvas(bmp)
+        pc.scale(PICTURE_SCALE.toFloat(), PICTURE_SCALE.toFloat())
+        pc.translate(-b.left.toFloat(), -b.top.toFloat())
+        lifted(dr, own) { dr.draw(pc) }
+        pictures[key] = bmp
+        return bmp
     }
 
     // ── Each frame ─────────────────────────────────────────────────────────────────────
@@ -380,6 +415,8 @@ internal object GlassNavRow {
     }
 
     private const val LOG_TAG = "WaThemer.NavRow"
+
+    private const val PICTURE_SCALE = 2
 
     /** Far off the pane: no cell there. */
     private const val FAR = -100_000f

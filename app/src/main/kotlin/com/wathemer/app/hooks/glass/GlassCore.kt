@@ -37,6 +37,7 @@ import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.settings.prefs.GlassDefaults
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.TabOrder
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
@@ -78,6 +79,9 @@ internal var IMMERSIVE_NAV = GlassDefaults.IMMERSIVE_NAV
 
 /** iOS style Liquid Glass: the surfaces it has reached take Apple's material instead of ours. */
 internal var IOS_STYLE = GlassDefaults.IOS_STYLE
+
+/** What the Tab order page stored; blank follows New Glass Style. */
+internal var TAB_ORDER = TabOrder.FOLLOW_STYLE
 
 /** WhatsApp's own light or dark, as the view's configuration carries it. */
 internal fun isNight(v: View): Boolean =
@@ -287,34 +291,38 @@ internal fun loadGlassPrefs(): Boolean {
         val k = Prefs
         enabled = p.getBoolean(k.KEY_GLASS_ENABLED, false)
         if (!enabled) return@runCatching
+        IOS_STYLE = p.getBoolean(k.KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
+        // New Glass Style greys these out, so the glass it still draws with WaThemer's programs takes the shipped values.
+        fun glassInt(key: String, def: Int) = if (IOS_STYLE && key in k.NEW_STYLE_IGNORED) def else p.getInt(key, def)
+        fun glassBool(key: String, def: Boolean) = if (IOS_STYLE && key in k.NEW_STYLE_IGNORED) def else p.getBoolean(key, def)
         BLUR_DP = p.getInt(k.KEY_GLASS_BLUR, GlassDefaults.BLUR).toFloat()
-        TINT_ALPHA = p.getInt(k.KEY_GLASS_TINT, GlassDefaults.TINT)
-        DISPLACE_DP = p.getInt(k.KEY_GLASS_DISPLACE, GlassDefaults.DISPLACE).toFloat()
-        BEVEL_FRACTION = p.getInt(k.KEY_GLASS_BEVEL, GlassDefaults.BEVEL) / 100f
+        TINT_ALPHA = glassInt(k.KEY_GLASS_TINT, GlassDefaults.TINT)
+        DISPLACE_DP = glassInt(k.KEY_GLASS_DISPLACE, GlassDefaults.DISPLACE).toFloat()
+        BEVEL_FRACTION = glassInt(k.KEY_GLASS_BEVEL, GlassDefaults.BEVEL) / 100f
         CARD_RADIUS_DP = p.getInt(k.KEY_GLASS_RADIUS, GlassDefaults.RADIUS).toFloat()
-        RIM_ALPHA = p.getInt(k.KEY_GLASS_RIM, GlassDefaults.RIM)
-        RIM_WIDTH_DP = p.getInt(k.KEY_GLASS_RIM_WIDTH, GlassDefaults.RIM_WIDTH).toFloat()
+        RIM_ALPHA = glassInt(k.KEY_GLASS_RIM, GlassDefaults.RIM)
+        RIM_WIDTH_DP = glassInt(k.KEY_GLASS_RIM_WIDTH, GlassDefaults.RIM_WIDTH).toFloat()
         // Set once here; every construction site would otherwise repeat them.
-        GlassParams.defaultTransGamma = p.getInt(k.KEY_GLASS_GAMMA, GlassDefaults.GAMMA) / 100f
-        GlassParams.defaultSaturation = p.getInt(k.KEY_GLASS_SATURATION, GlassDefaults.SATURATION).coerceIn(100, 200) / 100f
-        GlassParams.defaultEdgeShadow = p.getInt(k.KEY_GLASS_EDGE_SHADOW, GlassDefaults.EDGE_SHADOW).coerceIn(0, 30) / 100f
-        GlassParams.defaultBloom = p.getInt(k.KEY_GLASS_GLOW, GlassDefaults.GLOW).coerceIn(0, 100) / 100f
-        GlassParams.defaultBrightCap = p.getInt(k.KEY_GLASS_BRIGHT_CAP, GlassDefaults.BRIGHT_CAP).coerceIn(0, 100) / 100f
-        HUED_TINT = p.getBoolean(k.KEY_GLASS_HUED_TINT, GlassDefaults.HUED_TINT)
+        GlassParams.defaultTransGamma = glassInt(k.KEY_GLASS_GAMMA, GlassDefaults.GAMMA) / 100f
+        GlassParams.defaultSaturation = glassInt(k.KEY_GLASS_SATURATION, GlassDefaults.SATURATION).coerceIn(100, 200) / 100f
+        GlassParams.defaultEdgeShadow = glassInt(k.KEY_GLASS_EDGE_SHADOW, GlassDefaults.EDGE_SHADOW).coerceIn(0, 30) / 100f
+        GlassParams.defaultBloom = glassInt(k.KEY_GLASS_GLOW, GlassDefaults.GLOW).coerceIn(0, 100) / 100f
+        GlassParams.defaultBrightCap = glassInt(k.KEY_GLASS_BRIGHT_CAP, GlassDefaults.BRIGHT_CAP).coerceIn(0, 100) / 100f
+        HUED_TINT = glassBool(k.KEY_GLASS_HUED_TINT, GlassDefaults.HUED_TINT)
         LINEAR_COPY = p.getBoolean(k.KEY_GLASS_LINEAR_COPY, GlassDefaults.LINEAR_COPY)
         ONE_BLUR = p.getBoolean(k.KEY_GLASS_ONE_BLUR, GlassDefaults.ONE_BLUR)
-        SMALL_OPTICS = p.getBoolean(k.KEY_GLASS_SMALL_OPTICS, GlassDefaults.SMALL_OPTICS)
-        ROW_OPTICS = p.getBoolean(k.KEY_GLASS_ROW_OPTICS, GlassDefaults.ROW_OPTICS)
+        SMALL_OPTICS = glassBool(k.KEY_GLASS_SMALL_OPTICS, GlassDefaults.SMALL_OPTICS)
+        ROW_OPTICS = glassBool(k.KEY_GLASS_ROW_OPTICS, GlassDefaults.ROW_OPTICS)
         IMMERSIVE_NAV = p.getBoolean(k.KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
-        IOS_STYLE = p.getBoolean(k.KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
+        TAB_ORDER = p.getString(k.KEY_GLASS_TAB_ORDER, TabOrder.FOLLOW_STYLE) ?: TabOrder.FOLLOW_STYLE
         GlassPopupMorph.enabled = p.getBoolean(k.KEY_GLASS_POPUP_MORPH, GlassDefaults.POPUP_MORPH)
-        GlassParams.defaultDetail = p.getInt(k.KEY_GLASS_EDGE_CLARITY, GlassDefaults.EDGE_CLARITY).coerceIn(0, 100) / 100f
-        BackdropCapture.liveRim = p.getBoolean(k.KEY_GLASS_LIVE_CLARITY, GlassDefaults.LIVE_CLARITY)
+        GlassParams.defaultDetail = glassInt(k.KEY_GLASS_EDGE_CLARITY, GlassDefaults.EDGE_CLARITY).coerceIn(0, 100) / 100f
+        BackdropCapture.liveRim = glassBool(k.KEY_GLASS_LIVE_CLARITY, GlassDefaults.LIVE_CLARITY)
         GlassNavDroplet.enabled = p.getBoolean(k.KEY_GLASS_NAV_DROPLET, GlassDefaults.NAV_DROPLET)
         GlassView.assembleOnAppear = p.getBoolean(k.KEY_GLASS_ASSEMBLE, GlassDefaults.ASSEMBLE)
         GlassView.stillSkipsScroll = p.getBoolean(k.KEY_GLASS_STILL_SKIPS_SCROLL, GlassDefaults.STILL_SKIPS_SCROLL)
         MEDIA_VIEWER = p.getBoolean(k.KEY_GLASS_MEDIA_VIEWER, GlassDefaults.MEDIA_VIEWER)
-        GlassParams.defaultRimStrokeAngle = p.getInt(k.KEY_GLASS_RIM_ANGLE, GlassDefaults.RIM_ANGLE).toFloat()
+        GlassParams.defaultRimStrokeAngle = glassInt(k.KEY_GLASS_RIM_ANGLE, GlassDefaults.RIM_ANGLE).toFloat()
         // A set pill colour wins over the frost, the fabColored stand-down pattern.
         tokenTabPillSet = p.getInt(k.OVR_TAB_ACTIVE_PILL, 0) != 0
         navUnreadBg = p.getInt(k.KEY_UNREAD_ACCENT, 0)

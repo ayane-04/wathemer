@@ -340,9 +340,8 @@ internal fun syncListCard(page: ChatsPage) {
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
-    val cardBottom = fitCardBottom(
-        fitBottomIn(list, pad), listTop, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
-    )
+    // The home screen's card keeps its whole box however few the chats; the other pages' cards end with their content.
+    val cardBottom = cardBottomFor(host, inset, bottom, side)
 
     val lp = glass.layoutParams as? ViewGroup.MarginLayoutParams ?: return
     if (lp.width != right - side || lp.height != cardBottom - top ||

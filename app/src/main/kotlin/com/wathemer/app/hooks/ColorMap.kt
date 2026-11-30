@@ -37,8 +37,12 @@ object ColorMap {
         override fun initialValue() = IntArray(2)
     }
 
+    /** WhatsApp's label green on its container green, light at night and dark by day; both greens are accent seeds. */
+    private const val ON_CONTAINER_NIGHT = 0xd9fdd3
+    private const val ON_CONTAINER_DAY = 0x15603e
+
     /** A token of 0 contributes nothing; that per-token opt-in is what lets one element be themed without repainting the app. */
-    fun rebuild(primaryArgb: Int, backgroundArgb: Int, textArgb: Int) {
+    fun rebuild(primaryArgb: Int, backgroundArgb: Int, textArgb: Int, solidContainers: Boolean = false) {
         // Dodge before seeding: a stale store can still carry a colliding token until the settings app migrates it.
         val p = if (primaryArgb != 0) ColorSeeds.dodgeCollision(primaryArgb, ColorSeeds.PRIMARY) else 0
         val b = if (backgroundArgb != 0) ColorSeeds.dodgeCollision(backgroundArgb, ColorSeeds.BACKGROUND) else 0
@@ -49,6 +53,8 @@ object ColorMap {
         if (p != 0) ColorSeeds.PRIMARY.forEach { m[it] = p and 0xFFFFFF }
         if (b != 0) ColorSeeds.BACKGROUND.forEach { m[it] = b and 0xFFFFFF }
         if (t != 0) ColorSeeds.TEXT.forEach { m[it] = t and 0xFFFFFF }
+        // Without glass the selected chip and tab pill stay solid, and their label as the accent itself would vanish on them.
+        if (solidContainers && p != 0) m[ON_CONTAINER_NIGHT] = tone(p, light = true, night = true)
         nightMap = m
         // The day set takes the same tokens; one that is another token's day seed shifts a step there.
         val pd = if (p != 0) ColorSeeds.dodgeDayCollision(p, ColorSeeds.PRIMARY) else 0
@@ -60,11 +66,15 @@ object ColorMap {
         if (pd != 0) ColorSeeds.PRIMARY.forEach { d[it] = pd and 0xFFFFFF }
         if (bd != 0) ColorSeeds.BACKGROUND_DAY.forEach { d[it] = bd and 0xFFFFFF }
         if (td != 0) ColorSeeds.TEXT_DAY.forEach { d[it] = td and 0xFFFFFF }
+        if (solidContainers && pd != 0) d[ON_CONTAINER_DAY] = tone(pd, light = false, night = false)
         dayMap = d
         tokenRgbDay = d.values.toHashSet()
         tokenRgb = m.values.toHashSet()
-        pillNight = if (p != 0) pillTone(p, night = true) else 0
-        pillDay = if (pd != 0) pillTone(pd, night = false) else 0
+        pillNight = if (p != 0) tone(p, light = false, night = true) else 0
+        pillDay = if (pd != 0) tone(pd, light = true, night = false) else 0
+        if (solidContainers && p != 0) {
+            XposedBridge.log("[$TAG] ColorMap labels on solid containers: night=#%06x day=#%06x".format(m[ON_CONTAINER_NIGHT], d[ON_CONTAINER_DAY]))
+        }
 
         XposedBridge.log(
             "[$TAG] ColorMap rebuilt: primary=%s bg=%s text=%s -> size=${m.size} day=${d.size}".format(
@@ -144,14 +154,14 @@ object ColorMap {
         return if (tone == 0) out else (argb and 0xFF000000.toInt()) or tone
     }
 
-    /** The accent darkened at night and lightened by day, as WhatsApp's container is, unless the other way stands off it better. */
-    private fun pillTone(argb: Int, night: Boolean): Int {
+    /** [argb] lightened or darkened as [light] asks, unless the other way stands off it better; for [night]'s seed set. */
+    private fun tone(argb: Int, light: Boolean, night: Boolean): Int {
         val rgb = argb and 0xFFFFFF
-        val dark = mix(rgb, 0x000000, 0.7f)
-        val light = mix(rgb, 0xFFFFFF, 0.9f)
-        val first = if (night) dark else light
-        val second = if (night) light else dark
-        val pick = if (contrast(rgb, first) >= 3f || contrast(rgb, first) >= contrast(rgb, second)) first else second
+        val darker = mix(rgb, 0x000000, 0.7f)
+        val lighter = mix(rgb, 0xFFFFFF, 0.9f)
+        val first = if (light) lighter else darker
+        val second = if (light) darker else lighter
+        val pick = if (contrastRatio(rgb, first) >= 3f || contrastRatio(rgb, first) >= contrastRatio(rgb, second)) first else second
         // Off the seeds, as the tokens are, or Paint.setColor would rewrite it again.
         val opaque = 0xFF000000.toInt() or pick
         val safe = if (night) ColorSeeds.dodgeCollision(opaque, emptyList()) else ColorSeeds.dodgeDayCollision(opaque, emptyList())
@@ -164,7 +174,7 @@ object ColorMap {
     }
 
     /** WCAG contrast ratio of two RGB colours, 1 to 21. */
-    private fun contrast(a: Int, b: Int): Float {
+    fun contrastRatio(a: Int, b: Int): Float {
         val la = luminance(a)
         val lb = luminance(b)
         return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)

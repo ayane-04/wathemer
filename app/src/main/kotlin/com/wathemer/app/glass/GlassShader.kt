@@ -998,6 +998,8 @@ object GlassShader {
                 + (tone8 - toneB.w) * clamp(c8 - 7.0, 0.0, 1.0);
         }
 
+        float inwardAt(float2 q) { return float(field.eval(q).g) * fieldRange; }
+
         // The two copies mixed to the recipe's frost for this size; the light one carries the dim already.
         float3 copyAt(float2 p) {
             float2 s = clamp(p, float2(0.5), size - 0.5);
@@ -1032,6 +1034,21 @@ object GlassShader {
                 float cut = exp(-band / decay);
                 float v = max(exp(-max(depth, 0.0) / max(decay * sc, 0.001)) - cut, 0.0) / max(1.0 - cut, 0.000001);
                 sp = p + (g / length(g)) * (lensStrength * band * sc * v);
+            }
+            // A pack bends along its own outline, ending inside the field's range, where its distance stops.
+            float fband = min(band * sc, fieldRange - 2.0);
+            if (useField > 0.5 && lensStrength != 0.0 && depth < fband) {
+                // Wide taps: the field's outline is stepped, and a tight cross combs the bend along it.
+                float tl = inwardAt(p + float2(-5.0, -5.0));
+                float tr = inwardAt(p + float2(5.0, -5.0));
+                float bl = inwardAt(p + float2(-5.0, 5.0));
+                float br = inwardAt(p + float2(5.0, 5.0));
+                float2 g = float2((tl + bl) - (tr + br), (tl + tr) - (bl + br));
+                float gl = length(g);
+                float decay = max(lensDecay * sc, 0.001);
+                float cut = exp(-fband / decay);
+                float v = max(exp(-max(depth, 0.0) / decay) - cut, 0.0) / max(1.0 - cut, 0.000001);
+                if (gl > 0.0001) sp = p + (g / gl) * (lensStrength * fband * v);
             }
             float3 col = copyAt(sp);
             float luma = dot(col, float3(0.2126, 0.7152, 0.0722));

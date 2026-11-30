@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -85,7 +86,7 @@ private val NeutralTone = Tone(TonalColors.ChipNeutral, TonalColors.ChipNeutralF
 
 // ── Page row ──
 
-/** [state] shows on the right; the row opens [screen] through the page host; [title] is for a row that names its page differently. */
+/** [state] shows on the right; the row opens [screen] through the page host; [title] names it differently; [dimmed] fades it and still opens. */
 @Composable
 fun PageRow(
     screen: Screen,
@@ -94,9 +95,10 @@ fun PageRow(
     compact: Boolean = false,
     glyph: Boolean = true,
     title: String = screen.title,
+    dimmed: Boolean = false,
 ) {
     val open = LocalPageHost.current.let { host -> { host.nav.push(screen) } }
-    RowShell(Modifier.tap(open), compact) {
+    RowShell(Modifier.tap(open).alpha(if (dimmed) TonalDims.DimmedAlpha else 1f), compact) {
         if (glyph) {
             val chip = remember(screen) { (Glyph.byKey(screen.glyph) ?: Glyph.Misc) to Tone.forScreen(screen) }
             GlyphChip(chip.first, chip.second)
@@ -117,7 +119,7 @@ fun PageRow(
 
 // ── Switch row ──
 
-/** The whole tile toggles, note included; [note] sits inside the tile under the row. */
+/** The whole tile toggles, note included; [note] sits inside the tile under the row, and [enabled] false dims it and takes no touch. */
 @Composable
 fun SwitchRow(
     setting: Setting,
@@ -125,8 +127,13 @@ fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     note: String? = null,
     subtitle: String = setting.subtitle,
+    enabled: Boolean = true,
 ) {
-    Column(Modifier.toggleable(value = checked, interactionSource = null, indication = TonalPress, role = Role.Switch, onValueChange = onCheckedChange)) {
+    Column(
+        Modifier
+            .toggleable(value = checked, enabled = enabled, interactionSource = null, indication = TonalPress, role = Role.Switch, onValueChange = onCheckedChange)
+            .alpha(if (enabled) 1f else TonalDims.DimmedAlpha),
+    ) {
         RowShell(Modifier, compact = false) {
             RowText(setting.title, subtitle, Modifier.padding(vertical = TonalDims.RowMainPadV))
             TonalSwitch(checked, null)
@@ -321,8 +328,9 @@ fun GroupScope.pageRow(
     compact: Boolean = false,
     glyph: Boolean = true,
     title: String = screen.title,
+    dimmed: () -> Boolean = { false },
 ) {
-    tile(screen) { PageRow(screen, state(), summary(), compact, glyph, title) }
+    tile(screen) { PageRow(screen, state(), summary(), compact, glyph, title, dimmed()) }
 }
 
 fun GroupScope.switchRow(
@@ -331,8 +339,9 @@ fun GroupScope.switchRow(
     onCheckedChange: (Boolean) -> Unit,
     note: () -> String? = { null },
     subtitle: () -> String = { setting.subtitle },
+    enabled: () -> Boolean = { true },
 ) {
-    tile(setting, setting) { SwitchRow(setting, checked(), onCheckedChange, note(), subtitle()) }
+    tile(setting, setting) { SwitchRow(setting, checked(), onCheckedChange, note(), subtitle(), enabled()) }
 }
 
 fun GroupScope.pickerRow(setting: Setting, value: () -> String, onClick: () -> Unit) {
