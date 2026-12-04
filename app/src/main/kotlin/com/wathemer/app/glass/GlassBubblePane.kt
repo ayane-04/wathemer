@@ -68,6 +68,15 @@ class GlassBubblePane(context: Context) : View(context) {
         const val FLAG_SHAPED = 16
         /** The rect is a capsule: every corner at half its short side, whatever the pane's radius. */
         const val FLAG_PILL = 32
+
+        /** A chat's own bubble shape rides in these bits as its registry index; 0 is the main look's. */
+        const val PACK_SHIFT = 8
+        const val PACK_MAX = 0xFF
+        const val PACK_MASK = PACK_MAX shl PACK_SHIFT
+
+        fun packFlag(style: Int): Int = (style and PACK_MAX) shl PACK_SHIFT
+
+        fun packOf(flag: Int): Int = (flag ushr PACK_SHIFT) and PACK_MAX
     }
 
     var params: GlassParams = GlassParams(context.resources.displayMetrics.density)

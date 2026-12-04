@@ -69,6 +69,7 @@ fun LiquidGlassPage() {
         group {
             pageRow(Screen.GlassEffects, compact = true, glyph = false)
             pageRow(Screen.GlassTabOrder, summary = { tabOrderSummary(prefs, iosStyle.value) }, compact = true, glyph = false)
+            pageRow(Screen.GlassScreens, summary = { changesInScreens(prefs) ?: Screen.GlassScreens.summary }, compact = true, glyph = false)
             pageRow(Screen.GlassAdvanced, state = { AdvancedCount }, compact = true, glyph = false)
         }
         // Warning only: tokens still save, glass-owned surfaces ignore them.

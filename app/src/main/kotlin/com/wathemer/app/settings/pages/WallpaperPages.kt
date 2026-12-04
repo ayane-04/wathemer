@@ -46,6 +46,7 @@ import com.wathemer.app.settings.components.DialogAction
 import com.wathemer.app.settings.components.DialogDismiss
 import com.wathemer.app.settings.components.ThemeDialog
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.prefs.ChatThemeLibrary
 import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.WallpaperAsset
@@ -60,6 +61,7 @@ import com.wathemer.app.settings.registry.Setting
 import com.wathemer.app.settings.tonal.ActionRow
 import com.wathemer.app.settings.tonal.ChatWallRow
 import com.wathemer.app.settings.tonal.Glyph
+import com.wathemer.app.settings.tonal.GlyphChip
 import com.wathemer.app.settings.tonal.LeadFrame
 import com.wathemer.app.settings.tonal.LocalPageHost
 import com.wathemer.app.settings.tonal.MainSwitchBar
@@ -72,6 +74,8 @@ import com.wathemer.app.settings.tonal.TonalPage
 import com.wathemer.app.settings.tonal.TonalShapes
 import com.wathemer.app.settings.tonal.TonalSlider
 import com.wathemer.app.settings.tonal.TonalType
+import com.wathemer.app.settings.tonal.Tone
+import com.wathemer.app.settings.tonal.actionRow
 import com.wathemer.app.settings.tonal.pageRow
 import com.wathemer.app.settings.tonal.sliderRow
 import com.yalantis.ucrop.UCrop
@@ -96,6 +100,7 @@ fun WallpaperRoute() {
     val scope = rememberCoroutineScope()
     // Read once on entry: entries are only made from WhatsApp's chat menu, never from this page.
     val chatCount = remember { ChatWallpaperLibrary.list(context, prefs).size }
+    val chatThemes = remember { if (!prefs.chatThemesEnabled) "Off" else ChatThemeLibrary.all(prefs).size.let { if (it == 0) "None" else "$it" } }
     val path by remember { derivedStateOf { snapshot.value.wallpaperPath } }
 
     // Self-repair once per entry; keyed on the path so a re-pick re-checks.
@@ -162,6 +167,7 @@ fun WallpaperRoute() {
 
     WallpaperContent(
         chatCount = chatCount,
+        chatThemes = chatThemes,
         onToggle = { newChecked ->
             snapshot.updateWallpaperEnabled(prefs, newChecked)
             // The glass switch refuses to turn on without a wallpaper; this keeps that true the other way, never silently.
@@ -177,12 +183,13 @@ fun WallpaperRoute() {
                 pickLauncher.launch("image/*")
             }
         },
+        onExplore = { host.nav.push(Screen.ThemeStoreWallpapers) },
     )
 }
 
 /** The page without its launchers and effect, so a preview can give it a count and no activity. */
 @Composable
-internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onChoose: () -> Unit) {
+internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onChoose: () -> Unit, chatThemes: String = "None", onExplore: () -> Unit = {}) {
     val host = LocalPageHost.current
     val prefs = host.prefs
     val snapshot = host.snapshot
@@ -194,6 +201,7 @@ internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onCho
         }
         group {
             tile(Setting.WALLPAPER_CHOOSE_AN_IMAGE, Setting.WALLPAPER_CHOOSE_AN_IMAGE) { ImageRow(snapshot, onChoose) }
+            actionRow("explore", { "Explore" }, lead = { GlyphChip(Glyph.Store, Tone.forKey("store")) }, setting = Setting.WALLPAPER_EXPLORE) { onExplore() }
             sliderRow(
                 Setting.WALLPAPER_DIM,
                 value = { snapshot.value.wallpaperDim.toFloat() },
@@ -212,6 +220,7 @@ internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onCho
                 valueLabel = { "${it.toInt()}" },
             )
             pageRow(Screen.ChatWallpapers, state = { if (chatCount == 0) "None" else "$chatCount" })
+            pageRow(Screen.ChatThemes, state = { chatThemes })
         }
     }
 }

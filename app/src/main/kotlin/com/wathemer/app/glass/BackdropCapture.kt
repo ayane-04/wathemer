@@ -1,5 +1,7 @@
 package com.wathemer.app.glass
 
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RecordingCanvas
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
@@ -94,6 +96,8 @@ class BackdropCapture(
 
     private val hostLocation = IntArray(2)
     private val sourceLocation = IntArray(2)
+    private val effectMatrix = Matrix()
+    private val effectPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     /** Transmission divisor: coarse enough that the blur's sigma stays under Skia's cap, so no rescale passes; large surfaces never below 2. */
     private fun effectScaleFor(): Float {
@@ -202,6 +206,18 @@ class BackdropCapture(
                 canvas.restoreToCount(save)
             }
 
+            // The effect's copy goes between wallpaper and content; a source that holds the stage draws it itself.
+            val fx = EffectBackdrop.paneFrame(host, hostLocation[0], hostLocation[1])
+            val bmp = fx?.bitmap
+            if (fx != null && bmp != null && !bmp.isRecycled) {
+                val stage = EffectBackdrop.stageView()
+                if (stage != null && (src == null || !isAncestorOf(src, stage))) {
+                    effectMatrix.set(fx.place)
+                    effectMatrix.postTranslate(-hostLocation[0].toFloat(), -hostLocation[1].toFloat())
+                    canvas.drawBitmap(bmp, effectMatrix, effectPaint)
+                }
+            }
+
             if (src != null) {
                 canvas.translate(-dx, -dy)
                 src.draw(canvas)
@@ -224,7 +240,7 @@ class BackdropCapture(
         applyEffectIfNeeded(scale, w, h, es)
         applyRimEffectIfNeeded(rimLive, scale, w, h, dirty)
 
-        // Second pass at 1/es: redraw the capture, refract, then blur; order is the whole point.
+        // Second pass at 1/es: redraw the capture into the node whose effect refracts, then blurs.
         val fw = ceil(host.width / es).toInt().coerceAtLeast(1)
         val fh = ceil(host.height / es).toInt().coerceAtLeast(1)
         nodeW = fw

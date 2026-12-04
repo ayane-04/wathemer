@@ -18,7 +18,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.hooks.dexkit.Deobfuscator
+import com.wathemer.app.hooks.screens.StatusOnChats
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -97,6 +99,18 @@ internal fun seatWaeStatusStrip(strip: View, sideMargin: Int, topMargin: Int) {
         strip.layoutParams = lp
     }
     if (!HookLog.isHit("compat/igStatus")) HookLog.hit("compat/igStatus")
+}
+
+/** The status strip above the chat list: ours when the page holds one, else WaEnhancer's while its compat switch is on. */
+internal fun statusStripOf(listParent: ViewGroup): View? {
+    StatusOnChats.stripIn(listParent)?.let { return it }
+    return if (WaeCompat.enabled) waeStatusStrip(listParent) else null
+}
+
+/** Seats a strip in the card: ours by its own placement, WaEnhancer's with the rows' inset and the card's gap. */
+internal fun seatStatusStrip(strip: View, side: Int, pad: Int, gap: Int) {
+    if (StatusOnChats.owns(strip)) StatusOnChats.seat(strip, side, pad, gap)
+    else seatWaeStatusStrip(strip, side + pad, gap + pad)
 }
 
 private val waeToolbarTextTag = tagKey("wathemer-wae-toolbar-text")

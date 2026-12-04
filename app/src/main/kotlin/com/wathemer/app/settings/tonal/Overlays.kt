@@ -55,7 +55,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 // ── Menu ──
 
-data class MenuAction(val label: String, val onClick: () -> Unit)
+/** [checked] draws a tick at the end of the row: the choice in force, for a menu that picks one. */
+data class MenuAction(val label: String, val onClick: () -> Unit, val checked: Boolean) {
+    // Two parameters, so the trailing-lambda form every action menu uses still binds the lambda to onClick.
+    constructor(label: String, onClick: () -> Unit) : this(label, onClick, false)
+}
 
 private val MenuShape = RoundedCornerShape(TonalDims.MenuRadius)
 
@@ -93,6 +97,11 @@ private fun MenuItem(action: MenuAction, onAction: (MenuAction) -> Unit) {
     CompositionLocalProvider(LocalContentColor provides TonalColors.Fg) {
         DropdownMenuItem(
             text = { Text(action.label, style = TonalType.Menu) },
+            trailingIcon = if (action.checked) {
+                { GlyphIcon(Glyph.Check, TonalColors.CoralBright, TonalDims.MenuTick) }
+            } else {
+                null
+            },
             onClick = { onAction(action) },
             modifier = Modifier
                 .padding(horizontal = TonalDims.MenuPad)

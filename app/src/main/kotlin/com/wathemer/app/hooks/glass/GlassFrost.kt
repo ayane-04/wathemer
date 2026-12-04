@@ -15,6 +15,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.ShapeDrawable
+import android.util.SparseArray
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -35,6 +36,8 @@ internal fun frost(
     radiusOverride: Float? = null,
     /** Named, the frost is re-asserted by the setBackgroundDrawable interceptor; for views the app repaints without a layout. */
     forceLabel: String? = null,
+    /** Over bare wallpaper instead of a card: the chip carries its own blurred copy and follows its screen position. */
+    sampled: Boolean = false,
 ) {
     if (v.width <= 0 || v.height <= 0) return
     // Taller than wide is a divider, not a chip, and the test must use the padded box or real chips like "All" get skipped.
@@ -61,14 +64,15 @@ internal fun frost(
         existing.setTintColor(tint)
         return
     }
-    // No bitmap: the card behind supplies the blur; passing one samples behind the card, not the chip.
+    // On a card, no bitmap: the card behind supplies the blur; passing one samples behind the card, not the chip.
     val d = FrostDrawable(
-        v, null, radius, tint,
+        v, if (sampled) ({ host: View -> wallpaperRecordOf(host) }) else null, radius, tint,
         strokeWidth = chipRimWidth(v), strokeColor = chipRim(v),
         ignorePadding = ignorePadding,
     )
     v.setTag(frostTag, d)
     if (forceLabel != null) forceBg(v, d, forceLabel) else v.background = d
+    if (sampled) watchFrostPosition(v)
 }
 
 // ── iOS style's controls on glass ────────────────────────────────────────────────────────
@@ -415,6 +419,43 @@ internal fun frostPickerTile(tile: View) {
     forceBg(tile, bg, "picker camera tile")
 }
 
+private val rowCapsuleTag = tagKey("wathemer-row-capsule")
+
+/** A full-width row as a glass capsule: the stamp sits inset from the row's edges, so no layout is written and the row's own icon and words draw over it. */
+internal fun frostRowCapsule(row: View, sideDp: Float, vertDp: Float, what: String) {
+    watchFrostPosition(row)
+    val side = row.dp(sideDp).toInt()
+    val vert = row.dp(vertDp).toInt()
+    val bg = row.getTag(rowCapsuleTag) as? Drawable ?: NoPadInset(
+        FrostDrawable(
+            row, { host -> wallpaperRecordOf(host) }, Float.MAX_VALUE, glassTint(CHIP_ALPHA),
+            strokeWidth = row.dp(1f), strokeColor = glassTint(CHIP_RIM_ALPHA),
+            ignorePadding = true,
+            optics = if (SMALL_OPTICS) pillOptics(row) else null,
+        ),
+        side, vert, side, vert,
+    ).also { row.setTag(rowCapsuleTag, it) }
+    forceBg(row, bg, what)
+}
+
+private val rippleOnlyTag = tagKey("wathemer-ripple-only")
+
+/** Takes the capsule off a row again; the row had no fill of its own, so nothing is put back. */
+internal fun releaseRowCapsule(row: View) {
+    val mine = row.getTag(rowCapsuleTag) as? Drawable ?: return
+    synchronized(forcedBg) { forcedBg.remove(row) }
+    synchronized(forcedBgLabels) { forcedBgLabels.remove(row) }
+    if (row.background === mine) row.background = null
+    row.setTag(rowCapsuleTag, null)
+}
+
+/** A row on glass loses its opaque fill and keeps its press feedback: a ripple with nothing under it, one per view. */
+internal fun rippleOnly(v: View, what: String) {
+    val d = v.getTag(rippleOnlyTag) as? Drawable
+        ?: RippleDrawable(ColorStateList.valueOf(DISC_RIPPLE), null, ColorDrawable(Color.WHITE)).also { v.setTag(rippleOnlyTag, it) }
+    forceBg(v, d, what)
+}
+
 /** Photos pass under the picker's button and bar, so each theme takes WhatsApp's own surface as a see-through scrim, dark at night and light by day. */
 internal fun overPhotosFill(v: View): Int = if (isNight(v)) REPLY_FROST else OVER_PHOTOS_LIGHT
 
@@ -445,8 +486,8 @@ private val attachSendTag = tagKey("wathemer-attach-send")
 /** The send glyph's ink on the day circle: WhatsApp's own dark. */
 private const val ATTACH_SEND_INK_DAY = 0xFF0A1014.toInt()
 
-/** The tray's round button as clear glass like the chat's send circle; the ripple stays and the glyph is set for glass. */
-internal fun frostAttachSend(btn: View) {
+/** The tray's round button as clear glass like the chat's send circle; the ripple stays and the glyph is set for glass unless [glyph] is off. */
+internal fun frostAttachSend(btn: View, glyph: Boolean = true) {
     val bg = btn.getTag(attachSendTag) as? Drawable ?: RippleDrawable(
         ColorStateList.valueOf(DISC_RIPPLE),
         // Clamped to half the height at draw, so the square button comes out a circle.
@@ -462,8 +503,10 @@ internal fun frostAttachSend(btn: View) {
     ).also { btn.setTag(attachSendTag, it) }
     forceBg(btn, bg, "attach send")
     // Stock ink is made for the green disc, dark at night and white by day; on glass it flips.
-    (btn as? android.widget.ImageView)?.imageTintList =
-        ColorStateList.valueOf(if (isNight(btn)) Color.WHITE else ATTACH_SEND_INK_DAY)
+    if (glyph) {
+        (btn as? android.widget.ImageView)?.imageTintList =
+            ColorStateList.valueOf(if (isNight(btn)) Color.WHITE else ATTACH_SEND_INK_DAY)
+    }
 }
 
 /** A frost in a [size] square centred on [v]'s glyph, a press ripple bounded to it; reports no padding, so the glyph stays put. */
@@ -627,7 +670,7 @@ internal fun tintWdsShape(d: Drawable?, color: Int): Boolean {
     }
 }
 
-private val stockPadById = HashMap<Int, Rect>()
+private val stockPadById = SparseArray<Rect>()
 
 /** WhatsApp's own band padding, restated on the label because the band it came from is cleared. */
 private const val UNREAD_PILL_PAD_DP = 6f
@@ -642,23 +685,22 @@ internal fun padUnreadPill(v: View) {
     v.setPadding(v.paddingLeft, want, v.paddingRight, want)
 }
 
-/** Our fill reports no padding, so replacing a padded drawable remeasures a wrap_content host narrower; learn the stock inset once per id and hold the view at it. */
+private val stockPadScratch = Rect()
+
+/** A view re-reads its padding from its fill unless it is explicit, and ours report none, so the stock inset is learned per id and set explicitly while the stock fill is on. */
 internal fun keepStockPadding(v: View) {
     val id = v.id
     if (id == View.NO_ID) return
     val bg = v.background
-    if (bg != null && bg !is FrostDrawable) {
-        val seen = Rect()
-        if (bg.getPadding(seen) && seen.left + seen.right > 0) stockPadById[id] = seen
-    }
+    val stock = bg != null && bg !is FrostDrawable && bg.getPadding(stockPadScratch) && stockPadScratch.left + stockPadScratch.right > 0
+    if (stock) (stockPadById[id] ?: Rect().also { stockPadById.put(id, it) }).set(stockPadScratch)
     val want = stockPadById[id] ?: return
-    // Only on a mismatch: setPadding requests layout, and an unguarded write from a layout callback loops.
-    if (v.paddingLeft != want.left || v.paddingTop != want.top ||
+    val differs = v.paddingLeft != want.left || v.paddingTop != want.top ||
         v.paddingRight != want.right || v.paddingBottom != want.bottom
-    ) {
-        v.setPadding(want.left, want.top, want.right, want.bottom)
-        dropFrame(v)
-    }
+    // Equal values request no layout, and a write from a layout callback only loops when they differ.
+    if (!differs && !stock) return
+    v.setPadding(want.left, want.top, want.right, want.bottom)
+    if (differs) dropFrame(v)
 }
 
 /** The label was measured against the old inset, so this frame would show it clipped; returning false from pre-draw cancels the traversal instead of presenting it. */

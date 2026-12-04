@@ -19,6 +19,9 @@ import android.widget.FrameLayout
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.screens.ChatScreen
+import com.wathemer.app.hooks.screens.ChatScreenHeader
+import com.wathemer.app.hooks.screens.ChatScreenInput
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -56,6 +59,8 @@ private var convCapsuleBottom = -1
 private val convPanes = WeakHashMap<View, WeakReference<GlassView>>()
 
 private val convRect = Rect()
+
+private val convPillRect = Rect()
 
 /** Trimmed off the Back button's band before the capsule is grown past it. */
 private const val CONV_PILL_TRIM_DP = 4f
@@ -113,7 +118,7 @@ internal fun clearConvBanner(banner: ViewGroup) {
 private fun syncConvBanner(banner: ViewGroup) {
     val lp = banner.layoutParams as? ViewGroup.MarginLayoutParams ?: return
     val gap = (CONV_BANNER_GAP_DP * banner.resources.displayMetrics.density).toInt()
-    // Off the capsule's own bottom edge, not the holder's; under iOS style, off the band, which runs a little further.
+    // Off the capsule's own bottom edge, not the holder's; where the live band runs a little further, off the band.
     val end = if (convCapsuleBottom > 0) convCapsuleBottom + iosBandBelow(banner) else 0
     val below = if (end > 0) end + gap else (convHolderRef?.get()?.height ?: 0)
     // An empty strip must keep a zero margin or it opens a gap above the first message.
@@ -228,6 +233,12 @@ private val convBandTag = tagKey("wathemer-conv-band")
 /** The list's own parent, a plain FrameLayout: the pinned strip's backdrop and the row fade's reference edge. */
 private var convListHostRef: WeakReference<ViewGroup>? = null
 
+/** True once this window's band exists; the full bar draws nothing else, so without a band the capsule stays. */
+private fun convBandHere(holder: View): Boolean {
+    val abrId = holder.resources.waId("action_bar_root", holder.context.packageName)
+    return abrId != 0 && holder.rootView?.findViewById<View>(abrId)?.getTag(convBandTag) != null
+}
+
 private fun convPillAlpha(): Int =
     if (convBandRef?.get()?.parent != null) {
         (TINT_ALPHA - convBandAlpha()).coerceAtLeast(0)
@@ -235,7 +246,7 @@ private fun convPillAlpha(): Int =
         TINT_ALPHA
     }
 
-/** Full-width band behind the toolbar pill, cut at its bottom; wallpaper only, as a live one flickers, except under iOS style, whose band frosts the messages. */
+/** Full-width band behind the toolbar pill, cut at its bottom; wallpaper only, as a live one flickers, except where [ChatScreen.liveBand] says so. */
 internal fun syncConvBand(holder: ViewGroup) {
     // The video message recorder fills the chat under the status bar; a band over it only blurs its timer.
     if (convRecording(holder)) {
@@ -319,16 +330,17 @@ internal fun syncConvBand(holder: ViewGroup) {
         )
     }
     band.params.tintColor = glassTint(convBandAlpha())
-    // iOS style: one live band from the screen's top, so the status bar and the header are one frost with no seam.
+    // iOS style, Separate buttons and Full bar: one live band from the screen's top, so the status bar and the header are one frost with no seam.
     val coord = convCoordRef?.get()
-    if (IOS_STYLE && coord != null && band.backdrop !== coord) band.backdrop = coord
+    if (ChatScreen.liveBand() && coord != null && band.backdrop !== coord) band.backdrop = coord
     val lp = band.layoutParams as? FrameLayout.LayoutParams ?: return
     if (lp.height != solid) {
         lp.height = solid
         band.layoutParams = lp
         XposedBridge.log("[$TAG] conversation band resized to ${solid}px (capsule bottom $pillBottom in the holder)")
     }
-    if (IOS_STYLE && coord != null) clipConvCoordinator(coord, abrAt[1] + solid)
+    if (ChatScreen.liveBand() && coord != null) clipConvCoordinator(coord, abrAt[1] + solid)
+    if (ChatScreen.barHeader()) runCatching { ChatScreenHeader.placeEdge(abr, band, solid) }.onFailure { logOnce("full bar edge threw: $it") }
     convRowFadeLen = (solid - (convListHostRef?.get()?.let { h ->
         val a = IntArray(2); h.getLocationOnScreen(a); a[1]
     } ?: 0)) + holder.dp(CONV_ROW_FADE_DP)
@@ -419,21 +431,23 @@ private fun collapseHeaderPanes(holder: ViewGroup, vararg keep: View?) {
     }
 }
 
-/** One capsule spanning the toolbar, re-derived on every layout; iOS style splits it into Back's circle and the actions' capsule. */
+/** One capsule spanning the toolbar, re-derived on every layout; a split header has Back's circle and the actions' capsule instead, Full bar none. */
 internal fun syncConvToolbar() {
     val holder = convHolderRef?.get() ?: return
     if (holder.width <= 0 || holder.height <= 0) return
+    val bar = ChatScreen.barHeader() && convBandHere(holder)
     // WhatsApp takes the toolbar out of this holder in search, so the search bar is looked up first.
     val barId = holder.resources.waId("search_view_toolbar", holder.context.packageName)
     val searchBar = (if (barId != 0) holder.findViewById<View>(barId) else null)
         ?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
     if (searchBar != null) {
-        collapseHeaderPanes(holder, searchBar)
+        collapseHeaderPanes(holder, if (bar) null else searchBar)
         clearBg(searchBar, "conversation search bar")
         // The holder's own box, as the toolbar branch takes it, so search reads as the same header.
         val searchInset = (CONV_PILL_INSET_DP * holder.resources.displayMetrics.density).toInt()
         convCapsuleBottom = holder.height
-        pill(holder, searchBar, searchInset, 0, holder.width - searchInset, holder.height, ios = iosGlassFor(holder))
+        // The full bar is the header itself, so search sits on it with no capsule.
+        if (!bar) pill(holder, searchBar, searchInset, 0, holder.width - searchInset, holder.height, ios = iosGlassFor(holder))
         // Same pass, or the band keeps the bottom edge of whichever capsule it last saw.
         runCatching { syncConvBand(holder) }
         return
@@ -451,12 +465,12 @@ internal fun syncConvToolbar() {
             runCatching { syncConvBand(holder) }
             return
         }
-        // iOS style's pieces fit no selection bar, so it gets the one capsule back, on the band the toolbar last had.
-        if (IOS_STYLE && convHeaderBottom > convHeaderTop) {
+        // The split header's pieces fit no selection bar, so it gets the one capsule back; the full bar keeps its band.
+        if (ChatScreen.liveBand() && convHeaderBottom > convHeaderTop) {
             val selInset = (CONV_PILL_INSET_DP * holder.resources.displayMetrics.density).toInt()
-            collapseHeaderPanes(holder, toolbar)
+            collapseHeaderPanes(holder, if (bar) null else toolbar)
             convCapsuleBottom = convHeaderBottom
-            pill(holder, toolbar, selInset, convHeaderTop, holder.width - selInset, convHeaderBottom, ios = iosGlassFor(holder))
+            if (!bar) pill(holder, toolbar, selInset, convHeaderTop, holder.width - selInset, convHeaderBottom, ios = iosGlassFor(holder))
             runCatching { syncConvBand(holder) }
         }
         return
@@ -484,6 +498,7 @@ internal fun syncConvToolbar() {
 
     val backId = holder.resources.waId("whatsapp_toolbar_home", holder.context.packageName)
     val back = if (backId != 0) custom?.findViewById<View>(backId) else null
+    ChatScreenHeader.centreName(holder, toolbar)
 
     // The band comes from the Back button, not the bar: the elements do not share a height.
     var refTop = -1
@@ -510,13 +525,21 @@ internal fun syncConvToolbar() {
     convHeaderTop = pt
     convHeaderBottom = pb
 
-    // ── iOS style: a Back circle and one action capsule ───────────────────────────
-    if (IOS_STYLE && syncIosHeader(holder, toolbar, back, actions)) {
+    // ── Split header: a Back circle and one action capsule ────────────────────────
+    if (ChatScreen.splitHeader() && syncIosHeader(holder, toolbar, back, actions)) {
         runCatching { syncConvBand(holder) }
         convBannerRef?.get()?.let { b -> runCatching { syncConvBanner(b) } }
         return
     }
-    collapseHeaderPanes(holder, toolbar)
+    collapseHeaderPanes(holder, if (bar) null else toolbar)
+
+    // ── Full bar: the live band is the header, so no pane is left ─────────────────
+    if (bar) {
+        convCapsuleBottom = pb
+        runCatching { syncConvBand(holder) }
+        convBannerRef?.get()?.let { b -> runCatching { syncConvBanner(b) } }
+        return
+    }
 
     // ── One capsule ───────────────────────────────────────────────────────────────
     // WhatsApp's own layout spaces the controls inside it, so none of the per-pill centring defects can recur.
@@ -525,6 +548,7 @@ internal fun syncConvToolbar() {
     if (r - l > band) {
         convCapsuleBottom = pb
         pill(holder, toolbar, l, pt, r, pb, ios = iosGlassFor(holder))
+        ChatScreen.noteCapsule()
         runCatching { syncConvBand(holder) }
     }
     convBannerRef?.get()?.let { b -> runCatching { syncConvBanner(b) } }
@@ -535,12 +559,13 @@ private var convHeaderTop = 0
 
 private var convHeaderBottom = 0
 
-/** WhatsApp's own start padding on the chat toolbar, before iOS style moved Back in from the edge. */
+/** WhatsApp's own start padding on the chat toolbar, before the split header moved Back in from the edge. */
 private val convToolbarStartTag = tagKey("wathemer-conv-toolbar-start")
 
-/** iOS style's chat header: a circle behind Back and a capsule behind the actions, nothing behind the photo and name; false leaves the one capsule. */
+/** The split chat header: a circle behind Back and a capsule behind the actions, nothing behind the photo and name; false leaves the one capsule. */
 private fun syncIosHeader(holder: ViewGroup, toolbar: ViewGroup, back: View?, actions: ViewGroup?): Boolean {
-    val ios = iosGlassFor(holder) ?: return false
+    // Null under WaThemer's own glass, where the pieces wear our material.
+    val ios = iosGlassFor(holder)
     if (back == null || back.width <= 0 || back.height <= 0) return false
     val d = holder.resources.displayMetrics.density
     val size = (IOS_BUTTON_DP * d).roundToInt()
@@ -605,11 +630,12 @@ private fun syncIosHeader(holder: ViewGroup, toolbar: ViewGroup, back: View?, ac
         bottom = maxOf(bottom, capT + size)
     }
     convCapsuleBottom = bottom
+    ChatScreen.noteHeader()
     return true
 }
 
-/** How far iOS style's band runs on below the header's pieces, so they sit inside the frost; 0 otherwise. */
-private fun iosBandBelow(v: View): Int = if (IOS_STYLE) v.dp(IOS_BAND_BELOW_DP).toInt() else 0
+/** How far a live band runs on below the header's glass, so the glass sits inside the frost; 0 for Full bar and WaThemer's own capsule. */
+private fun iosBandBelow(v: View): Int = if (ChatScreen.liveBand() && !ChatScreen.barHeader()) v.dp(IOS_BAND_BELOW_DP).toInt() else 0
 
 private const val IOS_BAND_BELOW_DP = 6f
 
@@ -619,7 +645,7 @@ internal const val IOS_GLYPH_DP = 24f
 /** The coordinator's clip top, in its own pixels, kept on it for its outline provider. */
 private val convClipTag = tagKey("wathemer-conv-clip")
 
-/** iOS style hides the messages above the band's bottom on screen; the band, which captures them, still frosts them. */
+/** A live band hides the messages above its bottom on screen; the band, which captures them, still frosts them. */
 private fun clipConvCoordinator(coord: View, bandBottomOnScreen: Int) {
     if (coord.height <= 0) return
     val at = IntArray(2)
@@ -661,9 +687,11 @@ private fun padConvList(listHost: ViewGroup, footerHeight: Int) {
     convListRef = WeakReference(list)
     convListHostRef = WeakReference(listHost)
     ensureRowHook()
-    ensureBubbleBackground(list)
+    if (GLASS_BUBBLES) ensureBubbleBackground(list)
     // Beneath the list, whose own background carries the bubbles.
     ensureMsgSelectPane(listHost, list)
+    // Before the unchanged-padding exit, so each call restores it: WhatsApp sets its divider when the chat is created, and this runs after.
+    ChatScreen.spaceList(list)
     val d = list.resources.displayMetrics.density
     val gap = (CONV_CHROME_GAP_DP * d).toInt()
     val holder = convHolderRef?.get()
@@ -778,6 +806,8 @@ internal fun pinConvDate(date: View) {
             clearConvDate(v)
         }
     }
+    // Text only wears no glass, so it gets no pane.
+    if (ChatScreen.plainDate(date)) return
     // Posted: this runs inside the stub's own insertion, too early to add a sibling.
     date.post { runCatching { ensureConvDatePane(date) }.onFailure { logOnce("conversation date pane threw: $it") } }
 }
@@ -889,7 +919,7 @@ private fun convRecording(holder: ViewGroup): Boolean {
     return rootId != 0 && holder.rootView?.findViewById<View>(rootId)?.isShown == true
 }
 
-/** Zero height, never removed, so the next ordinary pass sizes it again; the iOS clip on the messages lifts with it. */
+/** Zero height, never removed, so the next ordinary pass sizes it again; the clip on the messages lifts with it. */
 private fun hideConvBand(holder: ViewGroup) {
     val window = holder.rootView
     convBandRef?.get()?.takeIf { it.rootView === window }?.let { band ->
@@ -898,6 +928,7 @@ private fun hideConvBand(holder: ViewGroup) {
             lp.height = 0
             band.layoutParams = lp
         }
+        ChatScreenHeader.hideEdge(band.parent as? View)
     }
     val coord = convCoordRef?.get()?.takeIf { it.rootView === window } ?: return
     if (coord.getTag(convClipTag) != null) clipConvCoordinator(coord, 0)
@@ -1141,6 +1172,7 @@ internal fun syncConvFooter() {
         collapseConvPanes(footer)
         return
     }
+    ChatScreenInput.begin(footer, input)
 
     // Only owners this pass will not re-size: collapsing the live pair costs two layout passes per frame.
     if (convPanes.isNotEmpty()) {
@@ -1149,7 +1181,7 @@ internal fun syncConvFooter() {
         for ((owner, ref) in convPanes) {
             val glass = ref.get() ?: continue
             if (glass.parent !== footer) continue
-            if (owner === input || owner === send) continue
+            if (owner === input || owner === send || ChatScreenInput.keepsPane(owner)) continue
             // Departed, not merely unmeasured: a live owner reads zero-size on animation frames.
             if (!owner.isAttachedToWindow || owner.parent == null) {
                 gone.add(owner)
@@ -1182,20 +1214,23 @@ internal fun syncConvFooter() {
         footer.offsetDescendantRect(input, convRect)
         // Grown so the icons can breathe, clamped because the footer is a ClippingLayout and shaves the overflow.
         val pad = footer.dp(COMPOSE_PILL_PAD_DP).toInt()
-        composePane(
-            footer, input,
+        convPillRect.set(
             (convRect.left - pad).coerceAtLeast(sideFloor),
             (convRect.top - pad).coerceAtLeast(0),
             (convRect.right + pad).coerceAtMost(footer.width),
             (convRect.bottom + pad).coerceAtMost(footer.height),
-            listHost,
         )
+        // The round-buttons option cuts the pill down to the text field; the stock rect otherwise.
+        ChatScreenInput.narrow(footer, convRect, convPillRect)
+        composePane(footer, input, convPillRect.left, convPillRect.top, convPillRect.right, convPillRect.bottom, listHost)
     }
     if (send != null && send.width > 0) {
         convRect.set(0, 0, send.width, send.height)
         footer.offsetDescendantRect(send, convRect)
-        composePane(footer, send, convRect.left, convRect.top, convRect.right, convRect.bottom, listHost)
+        val corner = ChatScreen.sendCorner(footer, convRect.height())
+        composePane(footer, send, convRect.left, convRect.top, convRect.right, convRect.bottom, listHost, corner)
     }
+    ChatScreenInput.sizePanes(footer, listHost)
 }
 
 /** The notice standing where the compose row was gets the compose pill's glass over the messages that pass behind it. */
@@ -1247,7 +1282,7 @@ private fun liftConvFooter(footer: View): Int {
 }
 
 /** GONE between an owner and the footer is the composer removed; INVISIBLE there is the open animation. */
-private fun goneAbove(v: View?, stop: View): Boolean {
+internal fun goneAbove(v: View?, stop: View): Boolean {
     var p: View? = v ?: return true
     var hops = 0
     while (p != null && hops < 8) {
@@ -1274,7 +1309,8 @@ private fun collapseConvPanes(footer: ViewGroup, keep: View? = null) {
     }
 }
 
-private fun composePane(
+/** [corner] is a radius in px for a shape other than the pill; negative keeps the pill's own. */
+internal fun composePane(
     footer: ViewGroup,
     owner: View,
     l: Int,
@@ -1282,6 +1318,7 @@ private fun composePane(
     r: Int,
     b: Int,
     backdropView: ViewGroup?,
+    corner: Float = -1f,
 ) {
     if (r <= l || b <= t) return
     var glass = convPanes[owner]?.get()
@@ -1318,8 +1355,28 @@ private fun composePane(
         lp.gravity = Gravity.TOP or Gravity.START
         glass.layoutParams = lp
         // Capped: height/2 on a two-row compose box sweeps the corners across the quote's thumbnail.
-        glass.params.cornerRadius = minOf((b - t) / 2f, footer.dp(COMPOSE_MAX_RADIUS_DP))
+        glass.params.cornerRadius = if (corner >= 0f) minOf(corner, (b - t) / 2f) else minOf((b - t) / 2f, footer.dp(COMPOSE_MAX_RADIUS_DP))
     }
+}
+
+/** The compose row's glass for a glint: the pill's pane in slot 0, the send button's in slot 1; returns how many exist. */
+internal fun composePanes(out: Array<GlassView?>): Int {
+    out[0] = null
+    out[1] = null
+    val footer = convFooterRef?.get() ?: return 0
+    val res = footer.resources
+    val pkg = footer.context.packageName
+    var found = 0
+    for ((slot, name) in listOf("input_layout", "conversation_entry_action_button").withIndex()) {
+        val id = res.waId(name, pkg)
+        val owner = if (id != 0) footer.findViewById<View>(id) else null
+        val pane = if (owner != null) convPanes[owner]?.get() else null
+        if (pane != null) {
+            out[slot] = pane
+            found++
+        }
+    }
+    return found
 }
 
 /** How far the compose pill is grown past `input_layout` so its icons are not flush. */

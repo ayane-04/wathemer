@@ -20,14 +20,15 @@ object BubbleAlbumClipping {
 
     fun install(app: Application, classLoader: ClassLoader) {
         xprefs.reload()
-        // Gate on a themed bubble, a colour or glass: stock bubbles clip their own album.
+        // Gate on a themed bubble, a colour or glass bubbles: stock bubbles clip their own album.
         val active = xprefs.getInt(Prefs.BUBBLE_LEFT_BG, 0) != 0 ||
                      xprefs.getInt(Prefs.BUBBLE_RIGHT_BG, 0) != 0 ||
-                     xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false)
-        if (!active) {
+                     ModulePrefs.glassDrawsBubbles(xprefs)
+        // A chat theme's bubble colour is a themed bubble too, in its own chat.
+        if (!active && !ChatThemes.bubblesFollow) {
             // Every pref-gated installer logs when it stands down, or the log cannot explain its absence.
-            XposedBridge.log("$TAG: no bubble colour and glass off; album clipping not installed")
-            HookLog.skip("install/BubbleAlbumClipping", "no bubble colour and glass off")
+            XposedBridge.log("$TAG: no bubble colour and no glass bubbles; album clipping not installed")
+            HookLog.skip("install/BubbleAlbumClipping", "no bubble colour and no glass bubbles")
             return
         }
 
@@ -48,6 +49,7 @@ object BubbleAlbumClipping {
         XposedBridge.hookAllConstructors(cls, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
                 val view = p.thisObject as? ViewGroup ?: return
+                if (!active && ChatThemes.of(view)?.tintsBubbles != true) return
                 view.clipToOutline = true
                 view.outlineProvider = provider
             }

@@ -31,7 +31,7 @@ import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.components.Palette
 import java.io.File
 
-/** The debug previews provide a decoded picture here, because the renderer's file decode returns null. */
+/** A picture the caller decoded, drawn instead of decoding the path. */
 internal val LocalPreviewWallpaper = compositionLocalOf<Bitmap?> { null }
 
 /** Converts the hook's px blur to dp and scales it to preview size; skipping either correction misleads. */

@@ -131,8 +131,9 @@ private fun tintOf(snap: ThemeSnapshot, outgoing: Boolean): Int = if (outgoing) 
 
 /** What a choice does depends on the pack's kind and the glass switches, so one line says which. */
 private fun glassNote(prefs: Prefs): String? {
-    if (!prefs.glassEnabled) return null
-    return when {
+    // Solid bubbles draw their styles as they do without glass, so there is nothing to say.
+    if (!prefs.glassEnabled || !prefs.glassBubbles) return null
+    val what = when {
         // Mask shaping needs the fused program, which exists from Android 13 on.
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ->
             "With Liquid Glass, colour styles keep their look; mask styles get plain rounded glass on Android 12."
@@ -141,6 +142,7 @@ private fun glassNote(prefs: Prefs): String? {
         else ->
             "With Liquid Glass, mask styles need \"Glass fills shaped bubbles\" on the Liquid Glass page."
     }
+    return "$what Photos and videos run edge to edge only while both sides are Stock."
 }
 
 /** One cell, tinted the way WhatsApp will tint it; colour-artwork styles stay deliberately untinted. */
@@ -434,9 +436,9 @@ private fun FontSearchField(query: String, onQueryChange: (String) -> Unit) {
     }
 }
 
-/** A round glyph button the size of the colour rows' reset: the search field's clear and a font row's remove. */
+/** A round glyph button the size of the colour rows' reset: the search field's clear and a font or icon pack row's remove. */
 @Composable
-private fun TapGlyph(glyph: Glyph, description: String, onClick: () -> Unit) {
+internal fun TapGlyph(glyph: Glyph, description: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(TonalDims.ResetSize)

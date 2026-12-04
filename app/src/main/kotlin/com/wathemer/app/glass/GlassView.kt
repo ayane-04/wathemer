@@ -78,6 +78,8 @@ class GlassView @JvmOverloads constructor(
                     lastActivityMs = now
                 }
                 if (sourceChanged?.invoke() == true) lastActivityMs = now
+                // A shown pane over a playing message effect captures every frame.
+                if (EffectBackdrop.paneFrame(this, screenLoc[0], screenLoc[1]) != null) lastActivityMs = now
                 // A pager keeps its neighbour pages attached; their panes show nothing, so they capture nothing.
                 if (skipOffscreen && offWindow()) {
                     return@OnPreDrawListener true
@@ -89,14 +91,21 @@ class GlassView @JvmOverloads constructor(
                     if (fresh || changed) lastActivityMs = now
                 }
                 val moving = now - lastActivityMs < params.activeWindowMs
+                // A reaction asks for one capture per moment, not one per frame.
+                val reactDue = reactPending && ReactionFx.step != reactedStep
+                if (!reactDue) reactPending = false
                 updateMotion(now)
                 pollPressSource()
                 // Gate the capture, not just the invalidate: re-recording a live node schedules a frame itself.
-                val minGap = if (moving) 0L else params.idleIntervalMs
+                val minGap = if (moving || reactDue) 0L else params.idleIntervalMs
                 if (now - lastCaptureMs >= minGap) {
                     lastCaptureMs = now
+                    if (reactDue) {
+                        reactedStep = ReactionFx.step
+                        reactPending = false
+                    }
                     if (capture.capture()) {
-                        if (moving) invalidate() else postInvalidateDelayed(params.idleIntervalMs)
+                        if (moving) invalidate() else if (!reactDue) postInvalidateDelayed(params.idleIntervalMs)
                     }
                 }
             }
@@ -110,6 +119,10 @@ class GlassView @JvmOverloads constructor(
     }
 
     private var loggedPreDrawThrow = false
+
+    /** A reaction moment is waiting for this pane's next capture, and the moment the last capture took. */
+    private var reactPending = false
+    private var reactedStep = -1
 
     /** Asked each pre-draw; a source that changes without scrolling, a photo's zoom, counts as activity. */
     var sourceChanged: (() -> Boolean)? = null
@@ -131,7 +144,7 @@ class GlassView @JvmOverloads constructor(
     /** This pane's screen position from the last pre-draw; the move check and drawClarity's placement both read it. */
     private val screenLoc = IntArray(2)
 
-    /** Last screen position we captured at. See the move check in [preDrawListener]. */
+    /** Screen position of the last capture; see the move check in [preDrawListener]. */
     private var lastScreenX = Int.MIN_VALUE
     private var lastScreenY = Int.MIN_VALUE
 
@@ -186,7 +199,7 @@ class GlassView @JvmOverloads constructor(
     }
 
     init {
-        // A ViewGroup skips onDraw unless told; the backdrop draws there to land under our children.
+        // A ViewGroup skips onDraw unless told; the backdrop draws there to land under its children.
         setWillNotDraw(false)
 
         outlineProvider = object : ViewOutlineProvider() {
@@ -211,6 +224,7 @@ class GlassView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (ReactionFx.armed && !attached.contains(this)) attached.add(this)
         capture.register()
         viewTreeObserver.addOnPreDrawListener(preDrawListener)
         viewTreeObserver.addOnScrollChangedListener(activityListener)
@@ -230,6 +244,8 @@ class GlassView @JvmOverloads constructor(
         viewTreeObserver.removeOnScrollChangedListener(activityListener)
         materializeAnim?.cancel()
         pressAnim?.cancel()
+        if (ReactionFx.armed) attached.remove(this)
+        glintKit?.state?.clear()
         capture.unregister()
         capture.release()
         super.onDetachedFromWindow()
@@ -442,6 +458,7 @@ class GlassView @JvmOverloads constructor(
         if (GlassShader.supported) GlassShader.newRimShader() else null
     }
     private val clarityPaint = Paint()
+    private var reactClarity: ReactionShader? = null
     private var clarityContent: BitmapShader? = null
     private var clarityContentOf: Bitmap? = null
     private val clarityMatrix = Matrix()
@@ -482,10 +499,23 @@ class GlassView @JvmOverloads constructor(
         }
         // Source to screen, then screen to this pane; screenLoc is refreshed every pre-draw. Bind after the matrix, as the painter does.
         clarityMatrix.set(place)
+        ReactionFx.nudge(clarityMatrix)
         clarityMatrix.postTranslate(-screenLoc[0].toFloat(), -screenLoc[1].toFloat())
         cs.setLocalMatrix(clarityMatrix)
-        rs.setInputShader("content", cs)
-        clarityPaint.shader = rs
+        var read: Shader = cs
+        if (ReactionFx.reads()) {
+            val wrapper = reactClarity ?: ReactionShader().also { reactClarity = it }
+            read = wrapper.wrap(cs, screenLoc[0] - ReactionFx.viewX, screenLoc[1] - ReactionFx.viewY)
+        }
+        try {
+            rs.setInputShader("content", read)
+            clarityPaint.shader = rs
+        } catch (t: Throwable) {
+            // The reaction's program is refused: the plain picture, and no pane asks again.
+            ReactionFx.logWrapFailure(t)
+            rs.setInputShader("content", cs)
+            clarityPaint.shader = rs
+        }
         val w = width.toFloat()
         val h = height.toFloat()
         val band = ceil(GlassShader.effectiveBevel(params, width, height) + 2f)
@@ -687,6 +717,12 @@ class GlassView @JvmOverloads constructor(
         invalidate()
     }
 
+    /** A reaction moment reached this pane: it captures once for it, and not for the frames until the next. */
+    fun noteReaction() {
+        reactPending = true
+        invalidate()
+    }
+
     /** The bar's glass through the row program; false without it, and the bar draws alone. */
     private fun drawIosRow(rc: RecordingCanvas): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
@@ -803,6 +839,40 @@ class GlassView @JvmOverloads constructor(
         canvas.drawRoundRect(inset, inset, width - inset, height - inset, r, r, iosStrokePaint)
     }
 
+    // ── Glint ──────────────────────────────────────────────────────────────────────────
+    private var glintKit: GlintKit? = null
+    private var loggedGlintThrow = false
+
+    /** A glint over this pane's edge: [u] runs 0 to 1, negative ends it; [bandX] and [half] place the band in this pane's px. */
+    fun setGlint(u: Float, bandX: Float, half: Float) {
+        val kit = glintKit ?: if (u >= 0f) GlintKit().also { glintKit = it } else return
+        val g = kit.state
+        val was = g.running
+        g.u = u
+        g.bandX = bandX
+        g.half = half
+        if (u >= 0f || was) invalidate()
+    }
+
+    /** The glint on this pane's own shape; guarded, since onDraw has no other net. */
+    private fun drawGlint(kit: GlintKit, canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        try {
+            val radii = kit.radii
+            val cap = minOf(width, height) / 2f
+            val rr = params.cornerRadii
+            for (i in 0 until 4) {
+                radii[i] = minOf(if (rr != null && rr.size == 4) rr[i] else params.cornerRadius, cap)
+            }
+            kit.painter.paint(canvas, 0f, 0f, width.toFloat(), height.toFloat(), radii, params, kit.state.bandX, kit.state.half, null)
+        } catch (t: Throwable) {
+            if (!loggedGlintThrow) {
+                loggedGlintThrow = true
+                Log.w("WaThemer.GlassView", "glint threw, skipped", t)
+            }
+        }
+    }
+
     private fun deriveBevel(w: Int, h: Int) {
         val frac = params.bevelFraction
         if (frac <= 0f || w <= 0 || h <= 0) return
@@ -848,6 +918,13 @@ class GlassView @JvmOverloads constructor(
 
         /** A view's window wallpaper record, for the rim pass; the hook sets it once, so the engine never imports the hook. */
         @JvmStatic var wallpaperRecordFor: ((View) -> WallpaperRecord?)? = null
+
+        /** Every attached pane, main thread only, so the reaction driver can walk them by index without allocating. */
+        private val attached = ArrayList<GlassView>()
+
+        @JvmStatic fun attachedCount(): Int = attached.size
+
+        @JvmStatic fun attachedAt(i: Int): GlassView = attached[i]
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -881,6 +958,8 @@ class GlassView @JvmOverloads constructor(
                 if (hasRow) drawIosGlow(canvas)
             }
             if (capture.iosActive) drawIosRim(canvas)
+            val kit = glintKit
+            if (kit != null && kit.state.running) drawGlint(kit, canvas)
             return
         }
         if (recording != null) {
@@ -896,5 +975,7 @@ class GlassView @JvmOverloads constructor(
         }
         // Over the light pass, and plain Canvas so the software path keeps it.
         drawRim(canvas)
+        val kit = glintKit
+        if (recording != null && kit != null && kit.state.running) drawGlint(kit, canvas)
     }
 }

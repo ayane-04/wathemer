@@ -19,7 +19,8 @@ class FontProvider : ContentProvider() {
         val dir = File(requireNotNull(context).filesDir, "fonts")
         val f = File(dir, name)
         // Canonical containment check so a crafted segment cannot escape the fonts dir.
-        if (!f.canonicalPath.startsWith(dir.canonicalPath + File.separator)) throw FileNotFoundException("$uri")
+        val canon = try { f.canonicalPath } catch (e: java.io.IOException) { throw FileNotFoundException("$uri") }
+        if (!canon.startsWith(dir.canonicalPath + File.separator)) throw FileNotFoundException("$uri")
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

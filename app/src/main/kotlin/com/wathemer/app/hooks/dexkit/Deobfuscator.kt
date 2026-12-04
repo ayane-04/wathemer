@@ -19,6 +19,7 @@ import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
+import org.luckypray.dexkit.result.MethodData
 
 private const val TAG = "WaThemer.Deob"
 
@@ -745,5 +746,61 @@ object Deobfuscator {
         }.getOrNull()
         if (m == null) cache.remove(key) else m.isAccessible = true
         return m
+    }
+
+    // ── One method by a query, for the Customize Screens installers ──
+
+    private val uniqueMethods = HashMap<String, Method?>()
+
+    /** The single method [query] finds, remembered under [key] per WhatsApp build; null when it finds none or several. Idempotent per key. */
+    @Synchronized
+    fun loadUniqueMethod(application: Application, classLoader: ClassLoader, key: String, query: (DexKitBridge) -> List<MethodData>): Method? {
+        if (uniqueMethods.containsKey(key)) return uniqueMethods[key]
+        ensureCache(application)
+        cache.getString(key)?.let { saved ->
+            // Empty: this build was searched and has no single match, so DexKit stays shut.
+            if (saved.isEmpty()) {
+                uniqueMethods[key] = null
+                return null
+            }
+            val m = runCatching { methodFromSaved(saved, classLoader) }.getOrNull()
+            if (m != null) {
+                uniqueMethods[key] = m
+                dlog("$key via cache -> $saved")
+                return m
+            }
+            cache.remove(key)
+        }
+        val bridge = (if (ensureBridge(application)) bridgeOrNull() else null) ?: run {
+            dlog("$key UNRESOLVED; DexKit bridge not open")
+            uniqueMethods[key] = null
+            return null
+        }
+        val hits = runCatching { query(bridge) }.onFailure { dlog("$key query threw: $it") }.getOrNull()
+        val m = hits?.singleOrNull()?.let { h -> runCatching { h.getMethodInstance(classLoader) }.getOrNull() }
+        if (m == null) {
+            dlog("$key UNRESOLVED; " + (hits?.let { "${it.size} hits" } ?: "query threw"))
+            // Remember only a clean miss for the build; a query that threw may pass next launch.
+            if (hits != null && hits.size != 1) cache.putString(key, "")
+            uniqueMethods[key] = null
+            return null
+        }
+        m.isAccessible = true
+        val saved = m.declaringClass.name + "#" + m.name + "#" + m.parameterTypes.joinToString(",") { it.name }
+        cache.putString(key, saved)
+        uniqueMethods[key] = m
+        dlog("$key via DexKit -> $saved")
+        return m
+    }
+
+    /** "class#name#param,param" back to the method; null when it is malformed or the method is absent, and a missing class throws. */
+    private fun methodFromSaved(saved: String, classLoader: ClassLoader): Method? {
+        val parts = saved.split('#')
+        if (parts.size != 3) return null
+        val cls = Class.forName(parts[0], false, classLoader)
+        val params = if (parts[2].isEmpty()) emptyList() else parts[2].split(',')
+        return cls.declaredMethods.firstOrNull { m ->
+            m.name == parts[1] && m.parameterTypes.size == params.size && m.parameterTypes.map { it.name } == params
+        }?.apply { isAccessible = true }
     }
 }

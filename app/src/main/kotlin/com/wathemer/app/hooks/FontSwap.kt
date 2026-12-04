@@ -31,6 +31,7 @@ object FontSwap {
 
     @Volatile private var normalFace: Typeface? = null
     @Volatile private var boldFace: Typeface? = null
+    @Volatile private var mediumFace: Typeface? = null
     private val reentry = ThreadLocal.withInitial { false }
     @Volatile private var loggedRestampFail = false
 
@@ -56,7 +57,7 @@ object FontSwap {
             }
             val bf = boldFace ?: Typeface.create(nf, Typeface.BOLD)
             val mono = if (mapMono) nf else null
-            patchSystemFontMap(nf, mono)
+            patchSystemFontMap(nf, mono, mediumFace)
             patchStaticFields(nf, bf, mono)
             Log.i(LOGTAG, "Layer1 applied (choice=$choice)")
         }
@@ -71,11 +72,14 @@ object FontSwap {
                     if (reentry.get() == true) return
                     val tv = param.thisObject as? TextView ?: return
                     val requested = param.args.getOrNull(0) as? Typeface
-                    if (requested === nf || requested === boldFace) return   // already ours
+                    val mf = mediumFace
+                    if (requested === nf || requested === boldFace || (mf != null && requested === mf)) return   // already ours
                     // Prefer the style argument: setTypeface(null, BOLD) carries the request only there, not on the typeface.
                     val argStyle = (param.args.getOrNull(1) as? Int) ?: 0
                     val style = if (argStyle > 0) argStyle else (requested?.style ?: Typeface.NORMAL)
-                    val target = styledFace(nf, style)
+                    // WhatsApp's own medium font has weight 500, which the API calls normal, so only its weight gives it away.
+                    val target = if (mf != null && argStyle == 0 && requested != null && !requested.isItalic && requested.weight in 500..599) mf
+                    else styledFace(nf, style)
                     if (tv.typeface === target) return                       // idempotent
                     reentry.set(true)
                     try {
@@ -96,6 +100,9 @@ object FontSwap {
         Log.i(LOGTAG, "FontSwap installed (Layer1 armed on app create, Layer2 on TextView.setTypeface)")
         XposedBridge.log("[$TAG] installed: choice=$choice mono=$mapMono")
     }
+
+    /** The face a weight or bold request should start from: [tf], but never the pinned medium, which would hold its weight under the request. */
+    fun weightBase(tf: Typeface?): Typeface? = if (tf != null && tf === mediumFace) Typeface.DEFAULT else tf
 
     /** Pick a styled variant. Prefer a real bold face for pure-bold; synthesize otherwise. */
     private fun styledFace(base: Typeface, style: Int): Typeface {
@@ -139,7 +146,10 @@ object FontSwap {
             boldFace = runCatching { res.getFont(bid) }.getOrNull()
         }
         if (boldFace == null) normalFace?.let { boldFace = Typeface.create(it, Typeface.BOLD) }
-        Log.i(LOGTAG, "loaded faces: normal=${normalFace != null} bold=${boldFace != null} (realBold=${bid != 0})")
+        val mid = res.getIdentifier("${choice}_medium", "font", pkg)
+        // getFont hands back the stock default when the file will not load, and that must not stand in for a medium.
+        if (mid != 0) mediumFace = runCatching { res.getFont(mid) }.getOrNull()?.takeIf { it !== Typeface.DEFAULT }
+        Log.i(LOGTAG, "loaded faces: normal=${normalFace != null} bold=${boldFace != null} (realBold=${bid != 0}) medium=${mediumFace != null}")
     }
 
     /** The user font file, WA-readable. Cache in WhatsApp's filesDir first, FontProvider second, the legacy Downloads path last. */
@@ -178,10 +188,12 @@ object FontSwap {
 
     /** Layer 1a: point the family keys at our face in the live sSystemFontMap. */
     @Suppress("UNCHECKED_CAST")
-    private fun patchSystemFontMap(nf: Typeface, mono: Typeface?) {
+    private fun patchSystemFontMap(nf: Typeface, mono: Typeface?, medium: Typeface?) {
         try {
             val custom = HashMap<String, Typeface>()
             FAMILY_KEYS.forEach { custom[it] = nf }
+            // A family with no medium keeps regular for it, the nearest weight it has.
+            if (medium != null) custom["sans-serif-medium"] = medium
             if (mono != null) custom["monospace"] = mono
             val existing = XposedHelpers.getStaticObjectField(Typeface::class.java, "sSystemFontMap")
             if (existing is MutableMap<*, *>) {

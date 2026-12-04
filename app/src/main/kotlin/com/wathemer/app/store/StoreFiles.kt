@@ -20,6 +20,8 @@ object StoreFiles {
 
     private const val MAX_ETAG = 200
 
+    private val SAVED_WALLPAPER = Regex("^(.+)-v([0-9]{1,7})\\.webp$")
+
     /** What the phone keeps for good: the highest serial seen of each store, and every key a catalogue revoked. */
     data class State(val serials: Map<String, Int> = emptyMap(), val revoked: Set<String> = emptySet())
 
@@ -36,6 +38,9 @@ object StoreFiles {
     fun imageFile(context: Context, sha256: String): File = File(File(dir(context), "img"), sha256)
 
     fun downloadPart(context: Context, sha256: String): File = File(File(dir(context), "dl"), "$sha256.part")
+
+    /** Wallpapers the user has fetched and not yet applied; in filesDir, so the system's cache cleaning cannot take them. */
+    fun wallpaperDir(context: Context): File = File(File(context.filesDir, "store"), "wallpapers")
 
     private fun indexFile(context: Context, storeId: String): File =
         File(dir(context), "index-${storeId.replace('/', '-')}.bin")
@@ -122,30 +127,60 @@ object StoreFiles {
         return ok
     }
 
-    /** Housekeeping when the store opens: the library's leftovers, stale or unlisted downloads, images no theme names. */
+    /** A fetched wallpaper on this phone: its entry's id and version, and the file that holds the verified picture. */
+    class SavedWallpaper(val id: String, val version: Int, val file: File)
+
+    fun savedWallpapers(context: Context): List<SavedWallpaper> = wallpaperDir(context).listFiles().orEmpty().mapNotNull { f ->
+        val m = SAVED_WALLPAPER.matchEntire(f.name)
+        if (m == null || !f.isFile) null else SavedWallpaper(m.groupValues[1], m.groupValues[2].toInt(), f)
+    }
+
+    /** The newest version held of each fetched wallpaper, by its entry's id. */
+    fun savedWallpaperVersions(context: Context): Map<String, Int> =
+        savedWallpapers(context).groupBy({ it.id }, { it.version }).mapValues { e -> e.value.maxOrNull() ?: 0 }
+
+    /** The file of the newest copy held of wallpaper [id]; null when there is none. */
+    fun savedWallpaper(context: Context, id: String): SavedWallpaper? =
+        savedWallpapers(context).filter { it.id == id }.maxByOrNull { it.version }
+
+    /** Keeps [part] as version [version] of wallpaper [id], taking out older copies; false when it could not be kept. */
+    fun keepWallpaper(context: Context, id: String, version: Int, part: File): Boolean {
+        val dest = File(wallpaperDir(context), "$id-v$version.webp")
+        dest.parentFile?.mkdirs()
+        val temp = File(dest.parentFile, "${dest.name}.part")
+        val ok = runCatching {
+            part.copyTo(temp, overwrite = true)
+            Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        }.isSuccess
+        if (!ok) { temp.delete(); return false }
+        // Only after the new copy is in place, so a failure in between leaves two copies rather than none.
+        savedWallpapers(context).filter { it.id == id && it.version < version }.forEach { it.file.delete() }
+        return true
+    }
+
+    /** Housekeeping when the store opens: the library's leftovers, stale or unlisted downloads, images no entry names. */
     fun tidy(context: Context, index: StoreIndex, busy: Set<String>, now: Long) {
         val fixed = ThemeLibrary.recover(context)
         var dropped = 0
         fun drop(f: File) { if (f.delete()) dropped++ }
         // A temp file this old was left by a write that never finished; a younger one may still be in use.
         fun orphan(f: File) = f.name.endsWith(".part") && now - f.lastModified() > TEMP_MAX_AGE_MS
-        val wanted = index.themes.mapTo(HashSet()) { it.fileSha256 }
+        val wanted = index.downloadShas()
         File(dir(context), "dl").listFiles()?.forEach { f ->
             val sha = f.name.removeSuffix(".part")
             if (sha in busy) return@forEach
             if (now - f.lastModified() > PART_MAX_AGE_MS || !f.name.endsWith(".part") || sha !in wanted) drop(f)
         }
-        val named = HashSet<String>()
-        index.themes.forEach { t ->
-            named += t.thumb.sha256
-            t.shots.forEach { named += it.sha256 }
-            t.previewHeader?.let { named += it.sha256 }
-            t.previewWallpaper?.let { named += it.sha256 }
-        }
+        val named = index.pictureShas()
         File(dir(context), "img").listFiles()?.forEach { f ->
             if (f.name.endsWith(".part")) { if (orphan(f)) drop(f) } else if (f.name !in named) drop(f)
         }
-        for (d in listOf(dir(context), stateFile(context).parentFile)) d?.listFiles()?.forEach { if (orphan(it)) drop(it) }
+        // A fetched wallpaper the store does not list has nothing left to apply it from; a list with no wallpaper at all proves nothing.
+        if (index.wallpapers.isNotEmpty()) {
+            val listed = index.wallpapers.mapTo(HashSet()) { it.id }
+            savedWallpapers(context).forEach { if (it.id !in listed) drop(it.file) }
+        }
+        for (d in listOf(dir(context), stateFile(context).parentFile, wallpaperDir(context))) d?.listFiles()?.forEach { if (orphan(it)) drop(it) }
         if (fixed + dropped > 0) Log.i(TAG, "tidy: $fixed library file(s) recovered, $dropped cached file(s) dropped")
     }
 }

@@ -23,8 +23,8 @@ internal object ScreenDump {
 
     private const val TAG = "WaThemerDump"
 
-    /** Off once the audit is done. */
-    private const val ENABLED = true
+    /** A debugging aid: on only in a build made for an audit, never in a release. */
+    private const val ENABLED = false
 
     private const val MAX_LINES = 6000
 

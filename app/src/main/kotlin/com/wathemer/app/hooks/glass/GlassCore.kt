@@ -37,6 +37,7 @@ import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.settings.prefs.GlassDefaults
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.hooks.screens.ScreenOpts
 import com.wathemer.app.util.TabOrder
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XC_MethodHook
@@ -79,6 +80,15 @@ internal var IMMERSIVE_NAV = GlassDefaults.IMMERSIVE_NAV
 
 /** iOS style Liquid Glass: the surfaces it has reached take Apple's material instead of ours. */
 internal var IOS_STYLE = GlassDefaults.IOS_STYLE
+
+/** Chat bubbles are glass; off leaves them to the user's own colours and shape while every other surface stays glass. */
+internal var GLASS_BUBBLES = GlassDefaults.GLASS_BUBBLES
+
+/** The media frame is wanted: glass bubbles with no bubble shape pack on either side. */
+internal var MEDIA_FRAME = false
+
+/** The media frame is in place; the glass and the clips lean on this, never on the preference alone. */
+internal var MEDIA_FRAME_ARMED = false
 
 /** What the Tab order page stored; blank follows New Glass Style. */
 internal var TAB_ORDER = TabOrder.FOLLOW_STYLE
@@ -277,7 +287,6 @@ internal const val ALT_ICON_SCALE = 0.78f
 
 internal fun View.dp(v: Float) = v * resources.displayMetrics.density
 
-// Guard only the listener registration, never the paint: a repaint must be idempotent and must always run.
 // ── A raw hashCode() is not a legal tag key ────────────────────────────────────────────
 // Every view tag goes through tagKey: a bare hashCode key can make setTag throw.
 internal fun tagKey(name: String): Int = (name.hashCode() and 0x00FFFFFF) or 0x7F000000
@@ -314,7 +323,10 @@ internal fun loadGlassPrefs(): Boolean {
         SMALL_OPTICS = glassBool(k.KEY_GLASS_SMALL_OPTICS, GlassDefaults.SMALL_OPTICS)
         ROW_OPTICS = glassBool(k.KEY_GLASS_ROW_OPTICS, GlassDefaults.ROW_OPTICS)
         IMMERSIVE_NAV = p.getBoolean(k.KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
+        GLASS_BUBBLES = p.getBoolean(k.KEY_GLASS_BUBBLES, GlassDefaults.GLASS_BUBBLES)
+        MEDIA_FRAME = ModulePrefs.mediaFrameOwns(p)
         TAB_ORDER = p.getString(k.KEY_GLASS_TAB_ORDER, TabOrder.FOLLOW_STYLE) ?: TabOrder.FOLLOW_STYLE
+        ScreenOpts.load { key, def -> p.getString(key, def) ?: def }
         GlassPopupMorph.enabled = p.getBoolean(k.KEY_GLASS_POPUP_MORPH, GlassDefaults.POPUP_MORPH)
         GlassParams.defaultDetail = glassInt(k.KEY_GLASS_EDGE_CLARITY, GlassDefaults.EDGE_CLARITY).coerceIn(0, 100) / 100f
         BackdropCapture.liveRim = glassBool(k.KEY_GLASS_LIVE_CLARITY, GlassDefaults.LIVE_CLARITY)

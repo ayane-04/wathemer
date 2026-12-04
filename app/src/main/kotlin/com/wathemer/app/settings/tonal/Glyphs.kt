@@ -68,7 +68,14 @@ enum class Glyph(val key: String, @param:DrawableRes val res: Int) {
     Folder("folder", R.drawable.tn_folder),
     Undo("undo", R.drawable.tn_undo),
     Cloud("cloud", R.drawable.tn_cloud),
-    Link("link", R.drawable.tn_link);
+    Link("link", R.drawable.tn_link),
+    Updates("updates", R.drawable.tn_updates),
+    NewChat("newchat", R.drawable.tn_newchat),
+    Calls("calls", R.drawable.tn_calls),
+    Communities("communities", R.drawable.tn_communities),
+    Profile("profile", R.drawable.tn_profile),
+    Sort("sort", R.drawable.tn_sort),
+    ChevronRight("chevronright", R.drawable.tn_chevron_right);
 
     companion object {
         private val index = entries.associateBy { it.key }

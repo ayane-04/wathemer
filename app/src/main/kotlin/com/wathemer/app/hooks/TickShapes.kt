@@ -56,7 +56,8 @@ object TickShapes {
     fun install(app: Application, classLoader: ClassLoader) {
         xprefs.reload()
         style = xprefs.getInt(Prefs.TICK_STYLE, 0)
-        if (TickStyles.assetPrefix(style) == null) {
+        val mainStyle = TickStyles.assetPrefix(style) != null
+        if (!mainStyle && !ChatThemes.enabled) {
             XposedBridge.log("$TAG: no tick style set; skipping")
             HookLog.skip("install/TickShapes", "no tick style set")
             return
@@ -95,7 +96,8 @@ object TickShapes {
         scheduleId = drawable("ic_schedule_small")
 
         hookRows(classLoader)
-        hookChatList(app, classLoader)
+        // The chat list and Message info are outside every chat, so they follow the main look only.
+        if (mainStyle) hookChatList(app, classLoader)
         Deobfuscator.saveCache()
     }
 
@@ -133,6 +135,8 @@ object TickShapes {
 
     private fun onResource(v: ImageView, id: Int) {
         val kind = kinds[id] ?: return
+        // A chat whose theme keeps WhatsApp's own ticks leaves the view untagged, which also keeps its tint.
+        if (styleOf(v) == 0) return
         v.setTag(kindTag, kind)
         apply(v, kind, read = v.getTag(readTag) == true)
     }
@@ -152,7 +156,7 @@ object TickShapes {
 
     private fun apply(v: ImageView, kind: Kind, read: Boolean) {
         val state = if (read && kind.state == State.DELIVERED) State.READ else kind.state
-        val bmp = bitmapFor(state, kind.media) ?: return
+        val bmp = bitmapFor(state, kind.media, styleOf(v)) ?: return
         v.setImageDrawable(BitmapDrawable(v.resources, bmp))
         if (v.imageTintList != null) {
             clearing = true
@@ -220,7 +224,7 @@ object TickShapes {
     }
 
     private fun replace(p: XC_MethodHook.MethodHookParam, ctx: Context, state: State) {
-        val bmp = bitmapFor(state, media = false) ?: return
+        val bmp = bitmapFor(state, media = false, style = style) ?: return
         p.result = BitmapDrawable(ctx.resources, bmp)
         HookLog.hit("TickShapes/chatList")
     }
@@ -231,11 +235,20 @@ object TickShapes {
 
     // ── Assets ──
 
+    /** The style a view's chat wants: its own theme's, or the main look's. */
+    private fun styleOf(v: ImageView): Int {
+        val look = ChatThemes.of(v)
+        if (look == null || !look.ticked) return style
+        // The ledger line that tells a chat's own tick style from the main look's, which can be the same glyph.
+        if (!HookLog.isHit("chat/ticks")) HookLog.hit("chat/ticks", "style ${look.tick}")
+        return look.tick
+    }
+
     /** A pack without on-image art shows its plain art there; a state the pack lacks stays stock. */
-    private fun bitmapFor(state: State, media: Boolean): Bitmap? {
+    private fun bitmapFor(state: State, media: Boolean, style: Int): Bitmap? {
         val name = TickStyles.assetName(style, state, media) ?: return null
         return load(name, if (media) TickStyles.MAX_MEDIA_HEIGHT_DP else TickStyles.MAX_HEIGHT_DP)
-            ?: if (media) bitmapFor(state, media = false) else null
+            ?: if (media) bitmapFor(state, media = false, style = style) else null
     }
 
     /** Decoded once at device density, scaled down to the cap when taller; a broken name logs once, never per row. */

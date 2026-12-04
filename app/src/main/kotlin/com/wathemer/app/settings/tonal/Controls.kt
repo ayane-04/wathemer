@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.isSpecified
 import com.wathemer.app.settings.registry.Setting
 import com.wathemer.app.settings.registry.SettingKind
 import kotlin.math.roundToInt
@@ -361,26 +362,40 @@ fun SideSwitch(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 
 /** A grid cell: [art] fills the picture area, the label sits under it, and the selected cell wears the ring and the check. */
 @Composable
-fun PickCell(label: String, selected: Boolean, onClick: () -> Unit, art: @Composable () -> Unit) {
+fun PickCell(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    artHeight: Dp = TonalDims.CellArt,
+    flash: () -> Float = { 1f },
+    labelLines: Int = 1,
+    enabled: Boolean = true,
+    art: @Composable () -> Unit,
+) {
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(TonalDims.CellRadius))
-            .background(TonalColors.Tile)
+            .drawBehind { drawRect(lerp(FlashStart, TonalColors.Tile, flash())) }
             .ring(
                 if (selected) TonalColors.Coral else TonalColors.Line9,
                 if (selected) TonalDims.RingSelected else TonalDims.RingWidth,
                 TonalDims.CellRadius,
             )
-            .selectable(selected = selected, interactionSource = null, indication = TonalPress, role = Role.RadioButton, onClick = onClick),
+            .selectable(selected = selected, interactionSource = null, indication = TonalPress, enabled = enabled, role = Role.RadioButton, onClick = onClick),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth().height(TonalDims.CellArt), contentAlignment = Alignment.Center) { art() }
+            Box(
+                Modifier.fillMaxWidth().then(if (artHeight.isSpecified) Modifier.height(artHeight) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) { art() }
             Text(
                 label,
                 style = if (selected) TonalType.PickLabelSelected else TonalType.PickLabel,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                minLines = labelLines,
+                maxLines = labelLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()

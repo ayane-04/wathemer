@@ -87,6 +87,9 @@ object GlassDefaults {
     /** A mask bubble pack shapes the glass; colour artwork packs draw as themselves either way. */
     const val SHAPED_BUBBLES = true
 
+    /** Chat bubbles are glass; off draws the user's own bubble colours and shape while the rest stays glass. */
+    const val GLASS_BUBBLES = true
+
     /** Glass with only the wallpaper behind it redraws when that wallpaper changes, not whenever something else scrolls. */
     const val STILL_SKIPS_SCROLL = true
 }

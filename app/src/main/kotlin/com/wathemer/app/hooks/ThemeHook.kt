@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.content.res.ColorStateList
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.util.TypedValue
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.util.DrawableColors
@@ -145,6 +146,14 @@ object ThemeHook {
         )
     }
 
+    /** Uptime until which the next relaunch keeps the colour map; 0 when nothing is held. */
+    @Volatile private var holdRelaunchUntil = 0L
+
+    /** Called just before the module relaunches an Activity, so that relaunch keeps the map as the other screens have it. */
+    fun holdNextRelaunch() {
+        holdRelaunchUntil = SystemClock.uptimeMillis() + RELAUNCH_HOLD_MS
+    }
+
     /** Reloads colours on activity relaunch; foregrounding does not fire it, so settings changes need a force-stop. */
     private fun installRefreshHook(classLoader: ClassLoader) {
         val activityThread = XposedHelpers.findClass("android.app.ActivityThread", classLoader)
@@ -152,9 +161,15 @@ object ThemeHook {
             activityThread, "handleRelaunchActivity",
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
+                    val until = holdRelaunchUntil
+                    // One shot: consumed by the first relaunch after it was set, kept or expired.
+                    holdRelaunchUntil = 0L
+                    if (until != 0L && SystemClock.uptimeMillis() <= until) return
                     reloadColors()
                 }
             }
         )
     }
+
+    private const val RELAUNCH_HOLD_MS = 3000L
 }

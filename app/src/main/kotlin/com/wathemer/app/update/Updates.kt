@@ -163,7 +163,7 @@ object Updates {
             manager.notify(
                 NOTIFICATION,
                 Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(R.drawable.mb_ic_download)
+                    .setSmallIcon(R.drawable.ic_update_download)
                     .setContentTitle("WaThemer ${release.version} downloaded")
                     .setContentText("Tap to install.")
                     .setAutoCancel(true)

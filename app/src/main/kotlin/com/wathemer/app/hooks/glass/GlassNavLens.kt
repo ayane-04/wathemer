@@ -29,6 +29,7 @@ import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.glass.NavLensBand
 import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.icons.ColourGlyph
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -1115,7 +1116,7 @@ internal object GlassNavLens {
     /** Whether each icon state draws in one colour, read once per state's drawable. */
     private val oneColour = WeakHashMap<Drawable, Boolean>()
 
-    /** A tinted icon draws in one colour; a photo or a coloured logo keeps its own colours in the lens, as it does in the bar. */
+    /** A tinted icon draws in one colour; a photo, a coloured logo or a colour pack glyph keeps its own colours in the lens, as it does in the bar. */
     internal fun isOneColour(icon: ImageView, dr: Drawable): Boolean =
         oneColour.getOrPut(dr.current) { drawnColour(icon, dr) != MANY_COLOURS }
 
@@ -1132,6 +1133,8 @@ internal object GlassNavLens {
 
     /** [icon]'s drawable rendered as it draws: the colour of its solid pixels, [MANY_COLOURS] when they differ, null when unreadable. */
     private fun drawnColour(icon: ImageView, dr: Drawable): Int? {
+        // Named, not sampled: a soft colour glyph can pass for one colour, and the lens would then fill its shape with the tint.
+        if (dr.current is ColourGlyph) return MANY_COLOURS
         val w = icon.width
         val h = icon.height
         if (w <= 0 || h <= 0) return null

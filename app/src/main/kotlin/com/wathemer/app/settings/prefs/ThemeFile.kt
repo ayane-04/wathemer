@@ -5,6 +5,7 @@ package com.wathemer.app.settings.prefs
 import android.graphics.BitmapFactory
 import android.util.Log
 import com.wathemer.app.util.HexColor
+import com.wathemer.app.util.IconPacks
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -30,6 +31,7 @@ data class ThemeDoc(
     // Defaulted: the harness builds documents by hand without it.
     val ticks: ThemeTicks? = null,
     val store: ThemeStoreRef? = null,
+    val icons: ThemeIcons? = null,
 )
 
 /** [hasImage] says whether wallpaper.png is in the archive; without it there is nothing to point the store at. */
@@ -67,6 +69,7 @@ data class ThemeGlass(
     val brightCap: Int = GlassDefaults.BRIGHT_CAP,
     val immersiveNav: Boolean = GlassDefaults.IMMERSIVE_NAV,
     val iosStyle: Boolean = GlassDefaults.IOS_STYLE,
+    val glassBubbles: Boolean = GlassDefaults.GLASS_BUBBLES,
     /** Whether Liquid Glass is on; null in a file from before themes carried it, which leaves the switch alone. */
     val enabled: Boolean? = null,
 )
@@ -76,6 +79,9 @@ data class ThemeBubbles(val incoming: String?, val outgoing: String?)
 
 /** The tick style travels as its asset prefix, never the index, for the same reason. */
 data class ThemeTicks(val style: String?)
+
+/** The icon pack a theme names, blank for WhatsApp's own icons; applied when this phone has imported it. */
+data class ThemeIcons(val pack: String)
 
 /** The store entry a saved theme came from; only a store install writes it, and an import from a file drops it. */
 data class ThemeStoreRef(val id: String, val version: Int)
@@ -107,6 +113,7 @@ object ThemeFile {
     private const val MAX_JSON_BYTES = 256 * 1024
     private const val MAX_WALLPAPER_BYTES = 32L * 1024 * 1024
     private const val MAX_NAME_CHARS = 48
+    private const val MAX_PACK_ID_CHARS = 40
 
     // A wallpaper is one screen; past these its decode can outgrow what a canvas will draw, which crashes WhatsApp.
     private const val MAX_WALLPAPER_SIDE = 8192
@@ -323,6 +330,8 @@ object ThemeFile {
         doc.ticks?.let { t ->
             root.put("ticks", JSONObject().put("style", t.style ?: JSONObject.NULL))
         }
+        // Its own section, which an older reader skips.
+        doc.icons?.let { i -> root.put("icons", JSONObject().put("pack", i.pack)) }
         if (doc.flags.isNotEmpty()) {
             val o = JSONObject()
             for ((k, v) in doc.flags) o.put(k, v)
@@ -374,7 +383,8 @@ object ThemeFile {
                     .put("mediaViewer", g.mediaViewer)
                     .put("brightCap", g.brightCap)
                     .put("immersiveNav", g.immersiveNav)
-                    .put("iosStyle", g.iosStyle),
+                    .put("iosStyle", g.iosStyle)
+                    .put("glassBubbles", g.glassBubbles),
             )
         }
         return root.toString(2)
@@ -407,14 +417,18 @@ object ThemeFile {
         }
 
         val bubbles = root.optJSONObject("bubbles")?.let { o ->
-            ThemeBubbles(
-                incoming = o.optString("incoming").trim().take(64).takeIf { it.isNotBlank() },
-                outgoing = o.optString("outgoing").trim().take(64).takeIf { it.isNotBlank() },
-            )
+            ThemeBubbles(incoming = assetName(o, "incoming"), outgoing = assetName(o, "outgoing"))
         }
 
         val ticks = root.optJSONObject("ticks")?.let { o ->
-            ThemeTicks(style = o.optString("style").trim().take(64).takeIf { it.isNotBlank() })
+            ThemeTicks(style = assetName(o, "style"))
+        }
+
+        // The retired ios_icon_pack flag reads as LEGACY_FLAG_PACK when on and as nothing said when off.
+        val icons = root.optJSONObject("icons")?.takeIf { it.has("pack") }?.let { o ->
+            ThemeIcons(pack = if (o.isNull("pack")) "" else oneLine(o.optString("pack")).take(MAX_PACK_ID_CHARS))
+        } ?: root.optJSONObject("flags")?.takeIf { it.optBoolean(Prefs.KEY_IOS_ICON_PACK, false) }?.let {
+            ThemeIcons(pack = IconPacks.LEGACY_FLAG_PACK)
         }
 
         val store = root.optJSONObject("store")?.let { o ->
@@ -477,6 +491,7 @@ object ThemeFile {
                 brightCap = o.optInt("brightCap", GlassDefaults.BRIGHT_CAP).coerceIn(0, 100),
                 immersiveNav = o.optBoolean("immersiveNav", GlassDefaults.IMMERSIVE_NAV),
                 iosStyle = o.optBoolean("iosStyle", GlassDefaults.IOS_STYLE),
+                glassBubbles = o.optBoolean("glassBubbles", GlassDefaults.GLASS_BUBBLES),
                 // A real boolean or nothing: junk must leave the switch alone, not turn glass off.
                 enabled = o.opt("enabled") as? Boolean,
             )
@@ -494,7 +509,15 @@ object ThemeFile {
             glass = glass,
             ticks = ticks,
             store = store,
+            icons = icons,
         )
+    }
+
+    /** An asset name, or null for blank, a JSON null, or the text "null" that Android's optString wrote for one. */
+    internal fun assetName(o: JSONObject, key: String): String? {
+        if (o.isNull(key)) return null
+        val name = o.optString(key).trim().take(64)
+        return name.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
     }
 
     /** Strict: the shape is checked before parsing, so a 0 result is a real transparent black and not a failure. */

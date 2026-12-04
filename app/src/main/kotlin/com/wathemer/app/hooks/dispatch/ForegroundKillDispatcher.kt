@@ -13,12 +13,15 @@ import de.robv.android.xposed.XposedHelpers
 object ForegroundKillDispatcher {
 
     /** A gate list per id: features can share an id; gates run at call time since a pref can be read after arming. */
-    private val gates = HashMap<Int, MutableList<() -> Boolean>>()
+    private val gates = HashMap<Int, MutableList<(View) -> Boolean>>()
     private var hooked = false
 
     /** Suppress the foreground on [id], when [gate] says so. `id == 0` and `id == -1` are ignored. */
+    fun kill(id: Int, gate: () -> Boolean = { true }) = killWhen(id) { _ -> gate() }
+
+    /** [kill] for the views [gate] accepts, so one id can be killed in one place and left alone in another. */
     @Synchronized
-    fun kill(id: Int, gate: () -> Boolean = { true }) {
+    fun killWhen(id: Int, gate: (View) -> Boolean) {
         if (id == 0 || id == -1) return
         val list = gates.getOrPut(id) { ArrayList(1) }
         list.add(gate)
@@ -41,7 +44,7 @@ object ForegroundKillDispatcher {
                         if (id == View.NO_ID) return
                         val list = synchronized(this@ForegroundKillDispatcher) { gates[id] } ?: return
                         for (g in list) {
-                            if (runCatching { g() }.getOrDefault(false)) {
+                            if (runCatching { g(v) }.getOrDefault(false)) {
                                 p.args[0] = null
                                 HookLog.hit("fgkill/" + WaIds.nameOf(id))
                                 return

@@ -38,16 +38,34 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
     /** Fired when the host resizes, the cheapest signal that the backdrop mapping went stale. */
     var onGeometryChanged: (() -> Unit)? = null
 
+    /** Drawn after the glass in the same pass, in the host's own coordinates, so it rides whatever the host's node does. */
+    var overlay: ((Canvas) -> Unit)? = null
+
+    /** The rects are read against the host's origin in the same pre-draw, so a page that moves before the draw cannot part them from the rows. */
+    var originFromPreDraw = false
+
+    /** A glint over one bubble, drawn after the glass in the same pass; made when the first one asks, the driver moves it. */
+    private var glintKit: GlintKit? = null
+
+    fun glint(): GlintState = (glintKit ?: GlintKit().also { glintKit = it }).state
+
+    fun clearGlint() {
+        glintKit?.state?.clear()
+    }
+
     private val painter = BubbleGlassPainter(host.resources.displayMetrics.density)
     private val shown = RectList()
     private val pending = RectList()
     private val at = IntArray(2)
+    private val preAt = IntArray(2)
+    private val shownAt = IntArray(2)
     private val local = RectF()
     private var lastBitmap: Bitmap? = null
     private var lastTint = 0
     private var loggedFirst = false
     private var loggedThrow = false
     private var loggedCollectThrow = false
+    private var effectShown = false
 
     /** The host re-records on every scroll frame by itself; this asks for one more when a swipe moved a rect or the backdrop changed, which alone would not. */
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
@@ -57,15 +75,23 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
             if (c != null) {
                 pending.clear()
                 c(pending)
+                if (originFromPreDraw) host.getLocationOnScreen(preAt)
                 val bmp = backdrop()
                 val t = tint()
-                if (!pending.contentEquals(shown) || bmp !== lastBitmap || t != lastTint) {
+                val moved = originFromPreDraw && (preAt[0] != shownAt[0] || preAt[1] != shownAt[1])
+                if (!pending.contentEquals(shown) || bmp !== lastBitmap || t != lastTint || moved) {
                     shown.copyFrom(pending)
+                    shownAt[0] = preAt[0]
+                    shownAt[1] = preAt[1]
                     lastBitmap = bmp
                     lastTint = t
                     invalidateSelf()
                 }
             }
+            // The glass records every frame while an effect plays behind it, and once more after.
+            val effect = shown.size > 0 && EffectBackdrop.copyWanted(host, params.ios != null)
+            if (effect || effectShown) invalidateSelf()
+            effectShown = effect
         } catch (t: Throwable) {
             if (!loggedCollectThrow) {
                 loggedCollectThrow = true
@@ -142,11 +168,16 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
             )
         }
         host.getLocationOnScreen(at)
+        // Once per frame however many draws; null when no effect plays behind this list.
+        val fx = runCatching { EffectBackdrop.frameFor(host, params.ios != null) }.getOrNull()
+        // The origin the rects were read against: this draw's, or the pre-draw's when the host asked for that.
+        val ox = if (originFromPreDraw) shownAt[0] else at[0]
+        val oy = if (originFromPreDraw) shownAt[1] else at[1]
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
         for (i in 0 until shown.size) {
             val s = shown[i]
-            local.set(s.left - at[0], s.top - at[1], s.right - at[0], s.bottom - at[1])
+            local.set(s.left - ox, s.top - oy, s.right - ox, s.bottom - oy)
             // A fling reports rows still outside the list; shading them is pure cost.
             if (local.bottom <= 0f || local.top >= h || local.right <= 0f || local.left >= w) continue
             var radii: FloatArray? = null
@@ -163,7 +194,8 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
             runCatching {
                 painter.paint(
                     canvas, local, params, t, bmp, place,
-                    screenX = s.left, screenY = s.top,
+                    screenX = if (originFromPreDraw) local.left + at[0] else s.left,
+                    screenY = if (originFromPreDraw) local.top + at[1] else s.top,
                     dim = d, rimColor = rimColor, rimWidth = rimWidth,
                     fadeLineScreenY = fadeLineScreenY, fadeLen = fadeLen,
                     radii = radii,
@@ -172,6 +204,7 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
                     sharpDim = if (rec != null && rec.bubbleDimFolded) rec.dimAlpha / 255f else 0f,
                     mask = shown.refAt(i) as? MaskRef,
                     rec = rec,
+                    fx = fx,
                 )
             }.onFailure {
                 if (!loggedThrow) {
@@ -180,6 +213,45 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
                 }
             }
         }
+        val kit = glintKit
+        if (kit != null && kit.state.running) {
+            runCatching { drawGlint(kit, canvas, ox, oy) }.onFailure {
+                if (!loggedThrow) {
+                    loggedThrow = true
+                    Log.w("WaThemer.Bubble", "background glint threw", it)
+                }
+            }
+        }
+        // Guarded here too: a throw from a producer would take WhatsApp's whole draw traversal down.
+        overlay?.let { o ->
+            runCatching { o(canvas) }.onFailure {
+                if (!loggedThrow) {
+                    loggedThrow = true
+                    Log.w("WaThemer.Bubble", "background overlay threw", it)
+                }
+            }
+        }
+    }
+
+    /** The glint over its bubble, with the corners the glass gave that bubble. */
+    private fun drawGlint(kit: GlintKit, canvas: Canvas, ox: Int, oy: Int) {
+        val g = kit.state
+        local.set(g.rect.left - ox, g.rect.top - oy, g.rect.right - ox, g.rect.bottom - oy)
+        val w = local.width()
+        val h = local.height()
+        if (w <= 0f || h <= 0f) return
+        val radii = kit.radii
+        val cap = minOf(w, h) / 2f
+        val round = minOf(params.cornerRadius, cap)
+        radii[0] = round
+        radii[1] = round
+        radii[2] = round
+        radii[3] = round
+        if (flatRadiusPx > 0f && (g.flag and GlassBubblePane.FLAG_EXT) != 0) {
+            val flat = minOf(flatRadiusPx, cap)
+            if (g.flag and GlassBubblePane.FLAG_OUTGOING == 0) radii[0] = flat else radii[1] = flat
+        }
+        kit.painter.paint(canvas, local.left, local.top, w, h, radii, params, g.bandX, g.half, g.mask)
     }
 
     override fun setAlpha(alpha: Int) = Unit

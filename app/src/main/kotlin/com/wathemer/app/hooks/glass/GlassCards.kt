@@ -22,6 +22,10 @@ import android.widget.TextView
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.hooks.WaIds
 import com.wathemer.app.hooks.WaeCompat
+import com.wathemer.app.hooks.screens.CallsScreen
+import com.wathemer.app.hooks.screens.PageTitles
+import com.wathemer.app.hooks.screens.SettingsGroups
+import com.wathemer.app.hooks.screens.StatusOnChats
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -145,9 +149,7 @@ internal fun injectUpdatesCard(host: ViewGroup) {
     val tv = TextView(ctx).apply {
         text = navLabelForPage(host) ?: navLabel(1) ?: "Updates"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SP)
-        typeface = Typeface.create(
-            Typeface.DEFAULT, Typeface.BOLD,
-        )
+        typeface = Typeface.DEFAULT_BOLD
         setTextColor(primaryTextColor(ctx))
         includeFontPadding = false
         maxLines = 1
@@ -219,7 +221,7 @@ internal fun syncUpdatesCard() {
     val host = updatesHostRef?.get() ?: return
     val glass = updatesPanelRef?.get() as? GlassView ?: return
     val list = updatesListRef?.get() ?: return
-    val title = updatesTitleRef?.get() ?: return
+    val title = updatesTitleRef?.get() as? TextView ?: return
     val header = headerRef?.get() ?: return
     if (host.width <= 0 || host.height <= 0 || header.height <= 0) return
     val inset = bottomInset
@@ -234,8 +236,7 @@ internal fun syncUpdatesCard() {
 
     val clearance = header.height + (4f * d).toInt()
     val tlp = title.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-    if (tlp.topMargin != clearance) {
-        tlp.topMargin = clearance
+    if (com.wathemer.app.hooks.screens.ChatsHeaderScreen.placeTabTitle(title, tlp, clearance, clearance)) {
         title.layoutParams = tlp
         // The title is re-created on every visit, so the repin has to ride this branch each time.
         if (wasAtTop) repinToTop(list)
@@ -243,7 +244,7 @@ internal fun syncUpdatesCard() {
     }
     if (title.height <= 0) return
 
-    val top = clearance + title.height + gap
+    val top = tlp.topMargin + title.height + gap
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
@@ -296,6 +297,7 @@ internal fun syncListCard() {
 
 /** Size the card and clip the list to the same rect; runs on every global layout, so every write is guarded to stay idempotent. */
 internal fun syncListCard(page: ChatsPage) {
+    StatusOnChats.syncPage(page)
     val host = page.host.get() ?: return
     val glass = page.panel?.get() ?: return
     val list = page.list?.get() ?: return
@@ -304,7 +306,7 @@ internal fun syncListCard(page: ChatsPage) {
     // Only a window holding the floating nav reserves its strip, asked structurally, never by Activity name or install order.
     val navInWindow = navContainerIdPin != 0 &&
         host.rootView?.findViewById<View>(navContainerIdPin) != null
-    val inset = if (navInWindow) bottomInset else 0
+    val inset = (if (navInWindow) bottomInset else 0) + com.wathemer.app.hooks.screens.ChatsHeaderScreen.bottomExtra(page)
     if (navInWindow && inset <= 0) return          // nav is here but not floated yet
 
     val d = host.resources.displayMetrics.density
@@ -330,12 +332,12 @@ internal fun syncListCard(page: ChatsPage) {
     // paddingTop already carries the content pad (syncListExtension owns it), so take it back off to land on the border.
     val pad = (CARD_CONTENT_PAD_DP * d).toInt()
     var top = listTop + list.paddingTop - pad
-    // WaEnhancer's IGStatus strip stands above the list in the same container; the card grows up to take it in.
-    val strip = if (WaeCompat.enabled) (list.parent as? ViewGroup)?.let { waeStatusStrip(it) } else null
+    // A status strip (ours or WaEnhancer's IGStatus) stands above the list in the same container; the card grows up to take in one that sits in it.
+    val strip = (list.parent as? ViewGroup)?.let { statusStripOf(it) }
     if (strip != null && strip.isShown && strip.height > 0) {
-        seatWaeStatusStrip(strip, side + pad, gap + pad)
+        seatStatusStrip(strip, side, pad, gap)
         r.set(0, 0, strip.width, strip.height)
-        if (host.offsetDescendantRect(strip, r)) top = minOf(top, r.top - pad)
+        if (host.offsetDescendantRect(strip, r) && !StatusOnChats.sitsAboveCard(strip)) top = minOf(top, r.top - pad)
     }
     val bottom = host.height - inset - gap
     val right = host.width - side
@@ -369,12 +371,13 @@ internal fun syncListCard(page: ChatsPage) {
     val cr = list.width - list.paddingRight + pad
     // Under Immersive Navbar the bottom edge runs on with the card by a constant, so it never moves with the page.
     val cb = list.height - list.paddingBottom + pad + (cardBottom - bottom)
+    val clipRadius = com.wathemer.app.hooks.screens.ChatsListScreen.syncList(page, glass, CARD_RADIUS_DP * d)
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
-        list.outlineProvider = CardOutline(cl, ct, cr, cb, CARD_RADIUS_DP * d)
+        list.outlineProvider = CardOutline(cl, ct, cr, cb, clipRadius)
         list.clipToOutline = true
         list.invalidateOutline()
-    } else if (provider.set(cl, ct, cr, cb, CARD_RADIUS_DP * d)) {
+    } else if (provider.set(cl, ct, cr, cb, clipRadius)) {
         // Gated on a real move: an unconditional invalidateOutline from a pre-draw path schedules the next frame forever.
         list.invalidateOutline()
     }
@@ -517,9 +520,20 @@ private fun paintsSomething(v: View): Boolean {
     return bg.alpha != 0
 }
 
+/** The view from [v] up to [host] that paints a background of its own, not a plain colour, over half the window; a card at index 0 would sit buried under it. */
+private fun buriedUnder(v: View, host: ViewGroup): View? {
+    var anc: View? = v
+    while (anc != null && anc !== host) {
+        if (paintsSomething(anc) && anc.height >= host.height / 2 && anc.background !is ColorDrawable) return anc
+        anc = anc.parent as? View
+    }
+    return null
+}
+
 /** frameCard is for grids that own their geometry: the VIEW is inset by margins and the card wraps its frame, so nothing inside is ever mutated. */
 internal fun injectContentCard(list: View, label: String, frameCard: Boolean = false) {
-    if (list.getTag(contentCardTag) != null) return
+    // A view that already carries its block's card needs no page card over the same box.
+    if (list.getTag(contentCardTag) != null || list.getTag(blockCardTag) != null) return
     val host = list.rootView?.findViewById<ViewGroup>(android.R.id.content) ?: run {
         logOnce("$label: no android.R.id.content in this window, no card")
         return
@@ -529,15 +543,9 @@ internal fun injectContentCard(list: View, label: String, frameCard: Boolean = f
         return
     }
     // A page painting its own full-size background buries a card at index 0; glass under an opaque page is work with no pixels.
-    var anc: View? = list
-    while (anc != null && anc !== host) {
-        if (paintsSomething(anc) && anc.height >= host.height / 2 &&
-            (anc.background !is ColorDrawable)
-        ) {
-            logOnce("$label paints its own background (${anc.javaClass.simpleName}), no card")
-            return
-        }
-        anc = anc.parent as? View
+    buriedUnder(list, host)?.let {
+        logOnce("$label paints its own background (${it.javaClass.simpleName}), no card")
+        return
     }
     list.setTag(contentCardTag, true)
     val glass = newCardGlass(host)
@@ -719,6 +727,16 @@ private fun isAppScroller(v: View): Boolean {
     return false
 }
 
+/** A ViewPager2 holds its pages in a RecyclerView of its own; that track is never a page's list, and insetting it would inset every page. */
+private fun isPagerTrack(v: View): Boolean {
+    var c: Class<*>? = v.parent?.javaClass
+    while (c != null) {
+        if (c.name == "androidx.viewpager2.widget.ViewPager2") return true
+        c = c.superclass
+    }
+    return false
+}
+
 /** A picker keeps its list beside an empty-state scroller; the card follows the list, which stays hidden until contacts load. */
 private fun listBesideEmptyState(content: ViewGroup): View? {
     val empty = content.findViewById<View>(android.R.id.empty) as? ScrollView ?: return null
@@ -739,7 +757,7 @@ internal fun findPageScroller(content: ViewGroup): View? {
                 v is ScrollView ||
                     v is AbsListView ||
                     isAppScroller(v)
-                )
+                ) && !isPagerTrack(v)
         ) {
             return v
         }
@@ -894,7 +912,10 @@ private fun syncContentCard(list: View, label: String, frameCard: Boolean) {
         if (glass.visibility != View.GONE) glass.visibility = View.GONE
         return
     }
-    if (glass.visibility != View.VISIBLE) glass.visibility = View.VISIBLE
+    // Grouped settings draw their cards from one stamped pane, so the viewport card stays hidden.
+    val grouped = SettingsGroups.active(list)
+    val shown = if (grouped) View.GONE else View.VISIBLE
+    if (glass.visibility != shown) glass.visibility = shown
 
     // The frame card insets the VIEW, never its insides: headers and rows move together, so the sticky copy cannot drift.
     var frameGap = 0
@@ -975,13 +996,14 @@ private fun syncContentCard(list: View, label: String, frameCard: Boolean) {
     } else {
         list.paddingBottom
     }
+    val padTop = if (grouped) SettingsGroups.listTop(d) else gap + pad
     if (!frameCard &&
-        (list.paddingLeft != side + pad || list.paddingTop != gap + pad ||
+        (list.paddingLeft != side + pad || list.paddingTop != padTop ||
             list.paddingRight != side + pad || list.paddingBottom != padBottom)
     ) {
         // Before the mutation: growing paddingTop leaves the list scrolled by what was added.
         val wasAtTop = !list.canScrollVertically(-1)
-        list.setPadding(side + pad, gap + pad, side + pad, padBottom)
+        list.setPadding(side + pad, padTop, side + pad, padBottom)
         if (wasAtTop) repinToTop(list)
     }
     if (!frameCard) runCatching {
@@ -1019,14 +1041,17 @@ private fun syncContentCard(list: View, label: String, frameCard: Boolean) {
     val ct = t - r.top
     val cr = right - r.left
     val cb = bottom - r.top
+    // Grouped settings cut straight: their cards are separate, so only the viewport edge is a clip.
+    val clipRadius = if (grouped) 0f else CARD_RADIUS_DP * d
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
-        list.outlineProvider = CardOutline(cl, ct, cr, cb, CARD_RADIUS_DP * d)
+        list.outlineProvider = CardOutline(cl, ct, cr, cb, clipRadius)
         list.clipToOutline = true
         list.invalidateOutline()
-    } else if (provider.set(cl, ct, cr, cb, CARD_RADIUS_DP * d)) {
+    } else if (provider.set(cl, ct, cr, cb, clipRadius)) {
         list.invalidateOutline()
     }
+    if (grouped) SettingsGroups.viewport(list, host, cl, ct, cr, cb)
 }
 
 // Its own pad: these blocks are dense ink to every edge, and the shared card pad read cramped on sight.
@@ -1038,10 +1063,15 @@ private val blockCardTag = tagKey("wathemer-block-card")
 
 /** A sibling block above a carded list, like the broadcast quota stats; same material, own pane. */
 internal fun injectBlockCard(block: View, label: String) {
-    if (block.getTag(blockCardTag) != null) return
+    // A scroller that already has its page card needs no second one over the same box.
+    if (block.getTag(blockCardTag) != null || block.getTag(contentCardTag) != null) return
     val host = block.rootView?.findViewById<ViewGroup>(android.R.id.content) ?: return
     if (!canStack(host)) {
         logOnce("$label: content is ${host.javaClass.simpleName}, which does not stack, no panel")
+        return
+    }
+    buriedUnder(block, host)?.let {
+        logOnce("$label paints its own background (${it.javaClass.simpleName}), no panel")
         return
     }
     block.setTag(blockCardTag, true)
@@ -1230,6 +1260,7 @@ internal fun extendList(list: View) {
 
 /** Every chats page's list; the driver calls this per global layout, before the cards read the lists' tops. */
 internal fun syncListExtension() {
+    com.wathemer.app.hooks.screens.ChatsHeaderScreen.sync()
     for (page in chatsPages.values.toList()) syncListExtension(page)
 }
 
@@ -1258,6 +1289,8 @@ internal class PageCard(val titleFallback: String, val navIndex: Int) {
     var list: WeakReference<View>? = null
     var panel: WeakReference<GlassView>? = null
     var title: WeakReference<TextView>? = null
+    /** Tiles in the list's own background stand in for the one card, so its bottom edge is the full box. */
+    var sections = false
     /** WhatsApp's chrome clearance, captured once; -1 as the sentinel so a real paddingTop of 0 never reads as unknown. */
     var clearance = -1
 }
@@ -1340,15 +1373,25 @@ private fun findDecorationList(list: View, count: Int): List<*>? {
     return null
 }
 
+/** A child follows [list] in its host, so an insert made from the list's own attach would shift the attach loop still running. */
+private fun childrenFollow(host: ViewGroup, list: View): Boolean = host.indexOfChild(list) < host.childCount - 1
+
 /** Pre-draw, not layout: syncPageCard settles over several passes, and moving the title never fires the list's layout listener. */
 internal fun armPageCard(card: PageCard, v: View, tag: Int) {
     val host = v.parent as? ViewGroup ?: return
     (v as? ViewGroup)?.clipToPadding = false
     card.list = WeakReference(v)
     card.host = WeakReference(host)
-    runCatching { injectPageCard(card, host) }
-        .onFailure { XposedBridge.log("[$TAG] injectPageCard(${card.titleFallback}) threw: $it") }
-    syncPageCard(card)
+    if (card.panel?.get()?.parent === host) {
+        syncPageCard(card)
+    } else if (childrenFollow(host, v)) {
+        // Posted, so the children still to attach are not shifted; no older page's card is synced meanwhile.
+        card.panel = null
+        card.title = null
+        host.post { seatPageCard(card, host) }
+    } else {
+        seatPageCard(card, host)
+    }
     if (v.getTag(tag) == null) {
         v.setTag(tag, true)
         v.viewTreeObserver.addOnPreDrawListener {
@@ -1356,6 +1399,14 @@ internal fun armPageCard(card: PageCard, v: View, tag: Int) {
             true
         }
     }
+}
+
+/** Card and title in, then the first sync; skipped when a newer host of the page has taken over. */
+private fun seatPageCard(card: PageCard, host: ViewGroup) {
+    if (card.host?.get() !== host) return
+    runCatching { injectPageCard(card, host) }
+        .onFailure { XposedBridge.log("[$TAG] injectPageCard(${card.titleFallback}) threw: $it") }
+    runCatching { syncPageCard(card) }
 }
 
 private fun injectPageCard(card: PageCard, host: ViewGroup) {
@@ -1371,9 +1422,7 @@ private fun injectPageCard(card: PageCard, host: ViewGroup) {
     val tv = TextView(ctx).apply {
         text = navLabelForPage(host) ?: navLabel(card.navIndex) ?: card.titleFallback
         setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SP)
-        typeface = Typeface.create(
-            Typeface.DEFAULT, Typeface.BOLD,
-        )
+        typeface = Typeface.DEFAULT_BOLD
         setTextColor(primaryTextColor(ctx))
         includeFontPadding = false
         maxLines = 1
@@ -1390,6 +1439,7 @@ private fun injectPageCard(card: PageCard, host: ViewGroup) {
     )
     card.title = WeakReference(tv)
     registerBigTitle(tv)
+    CallsScreen.seat(card, glass)
     XposedBridge.log("[$TAG] ${card.titleFallback} card + title '${tv.text}' inserted")
 }
 
@@ -1415,14 +1465,13 @@ private fun syncPageCard(card: PageCard) {
     val title = card.title?.get()
     val tlp = title?.layoutParams as? ViewGroup.MarginLayoutParams
     if (title != null && tlp != null) {
-        if (tlp.topMargin != card.clearance) {
-            tlp.topMargin = card.clearance
+        if (com.wathemer.app.hooks.screens.ChatsHeaderScreen.placeTabTitle(title, tlp, card.clearance, card.clearance + (4f * d).toInt())) {
             title.layoutParams = tlp
             return          // re-enter once it has been laid out at its new place
         }
         if (title.height <= 0) return
         // Cancel its own height so the host's sequencing is untouched.
-        val want = -(card.clearance + title.height)
+        val want = -(tlp.topMargin + title.height)
         if (tlp.bottomMargin != want) {
             tlp.bottomMargin = want
             title.layoutParams = tlp
@@ -1430,14 +1479,18 @@ private fun syncPageCard(card: PageCard) {
         }
     }
 
-    val top = card.clearance + (title?.height ?: 0) + gap
+    val top = (tlp?.topMargin ?: card.clearance) + (title?.height ?: 0) + gap
     val bottom = host.height - inset - gap
     val right = host.width - side
     if (bottom - top < gap || right - side < gap) return
     val pad = (CARD_CONTENT_PAD_DP * d).toInt()
-    val cardBottom = fitCardBottom(
-        fitBottomIn(list, pad), list.top, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
-    )
+    val cardBottom = if (card.sections) {
+        cardBottomFor(host, inset, bottom, side)
+    } else {
+        fitCardBottom(
+            fitBottomIn(list, pad), list.top, top, bottom, cardBottomFor(host, inset, bottom, side), gap, CARD_RADIUS_DP * d,
+        )
+    }
 
     val wasAtTop = !list.canScrollVertically(-1)
     if (list.paddingLeft != side + pad || list.paddingTop != top + pad ||
@@ -1450,11 +1503,13 @@ private fun syncPageCard(card: PageCard) {
     val lp = glass.layoutParams as? ViewGroup.MarginLayoutParams ?: return
     val h = cardBottom - top
     if (lp.width != right - side || lp.height != h ||
-        lp.leftMargin != side || lp.topMargin != top || lp.bottomMargin != -(top + h)
+        lp.leftMargin != side || lp.rightMargin != side || lp.topMargin != top || lp.bottomMargin != -(top + h)
     ) {
         lp.width = right - side
         lp.height = h
         lp.leftMargin = side
+        // Right to left, a LinearLayout seats the card by this margin.
+        lp.rightMargin = side
         lp.topMargin = top
         lp.bottomMargin = -(top + h)               // net zero height in the LinearLayout
         glass.layoutParams = lp
@@ -1495,6 +1550,25 @@ internal fun injectChannelCard(host: ViewGroup) {
     host.addView(glass, 0, ViewGroup.MarginLayoutParams(0, 0))
     channelPanelRef = WeakReference(glass)
     XposedBridge.log("[$TAG] channel card inserted into ${host.javaClass.simpleName}")
+}
+
+/** Seats the channel card of [list]; posted when a child follows the list, so the insert cannot shift the attach loop it runs inside. */
+internal fun seatChannelCard(host: ViewGroup, list: View) {
+    if (channelPanelRef?.get()?.parent !== host && childrenFollow(host, list)) {
+        // No older screen's card is synced against this one while its own is on the way.
+        channelPanelRef = null
+        host.post { placeChannelCard(host) }
+    } else {
+        placeChannelCard(host)
+    }
+}
+
+/** Card in, then the first sync; skipped when a newer host has taken over. */
+private fun placeChannelCard(host: ViewGroup) {
+    if (channelHostRef?.get() !== host) return
+    runCatching { injectChannelCard(host) }
+        .onFailure { XposedBridge.log("[$TAG] injectChannelCard threw: $it") }
+    runCatching { syncChannelCard() }
 }
 
 /** Pre-draw driven: the appbar collapse runs no layout pass, so every write below must be cheap and no-op when nothing has moved. */
@@ -1583,6 +1657,8 @@ internal fun inHomeWindow(v: View): Boolean {
 internal fun ensureFolderHeader(anchor: View, label: String) {
     // The You tab hosts Settings inside the home screen, where a band would sit over every tab until a restart.
     if (inHomeWindow(anchor)) return
+    // A page with a large title carries its glass on the bar's buttons, so no band or capsule is drawn.
+    if (PageTitles.ownsHeader(anchor)) return
     val root = anchor.rootView ?: return
     val content = root.findViewById<ViewGroup>(android.R.id.content) ?: return
     val under = wallpaperUnderlay(content)

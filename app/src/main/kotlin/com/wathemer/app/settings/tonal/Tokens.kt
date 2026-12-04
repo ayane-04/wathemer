@@ -231,6 +231,8 @@ object TonalDims {
     val CellLabelH = 4.dp
     val CellLabelBottom = 9.dp
     val CellBadgeInset = 8.dp
+    val CellArtInset = 8.dp
+    val CellArtRadius = CellRadius - CellArtInset
     val SideSwitchHeight = 44.dp
     val SideSwitchCheck = 16.dp
     val FontRowGap = 14.dp
@@ -294,6 +296,7 @@ object TonalDims {
     val MenuItemHeight = 48.dp
     val MenuItemPadH = 14.dp
     val MenuItemRadius = 10.dp
+    val MenuTick = 20.dp
     val MenuShadow = 8.dp
     val SnackSide = 16.dp
     val SnackBottom = 18.dp
@@ -391,4 +394,16 @@ object TonalType {
     val Snack = style(14.5f, 500, TonalColors.SnackText, line = 19.5f)
     val MovedTitleStyle = style(16f, 600, TonalColors.MovedTitle, line = 21f)
     val MovedLine = style(14f, 400, TonalColors.MovedText, line = 19f)
+
+    // The theme store: tab strip, cards, shelves and item titles.
+    val TabLabel = style(14f, 500, TonalColors.Muted, spacing = 0.1f)
+    val TabLabelSelected = style(14f, 500, TonalColors.Fg, spacing = 0.1f)
+    val TabCount = style(12f, 500, TonalColors.Subtle)
+    val TabCountSelected = style(12f, 500, TonalColors.Muted)
+    val CardName = style(14f, 500, TonalColors.Fg, spacing = 0.1f)
+    val CardState = style(12.5f, 500, TonalColors.CoralBright)
+    val ShelfTitle = style(20f, 500, TonalColors.Fg, spacing = 0.1f)
+    val TextAction = style(14f, 500, TonalColors.CoralBright)
+    val ItemTitle = style(24f, 500, TonalColors.Fg, spacing = -0.1f)
+    val Pill = style(11.5f, 600, TonalColors.CoralBright)
 }

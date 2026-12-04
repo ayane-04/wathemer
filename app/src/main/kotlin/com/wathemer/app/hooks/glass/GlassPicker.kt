@@ -21,6 +21,9 @@ import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.RectList
+import com.wathemer.app.hooks.icons.keepsOwnColours
+import com.wathemer.app.hooks.screens.NewChatScreen
+import com.wathemer.app.hooks.screens.NewChatState
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -55,6 +58,9 @@ internal fun pickerGlass(root: ViewGroup) {
     if (list != null) {
         pickerListRef = WeakReference(list)
         list.clipToPadding = false
+        // Stands down unless a New chat option is on and this is the new chat picker.
+        runCatching { NewChatScreen.arm(root, host, list, listHost) }
+            .onFailure { logOnce("new chat options threw: $it") }
     }
     if (host.getTag(pickerCardTag) != null) return
     host.setTag(pickerCardTag, true)
@@ -159,6 +165,8 @@ private fun collectPickerCards(out: RectList) {
         pickerNameId = list.resources.waId("contactpicker_row_name", pkg)
     }
     val ix = list.dp(CARD_INSET_DP)
+    // Null unless a New chat option applies to this list; with it null the options add nothing below.
+    val screens: NewChatState? = NewChatScreen.frame(list)
     var aT = Float.MAX_VALUE
     var aB = -Float.MAX_VALUE
     var cT = Float.MAX_VALUE
@@ -175,16 +183,23 @@ private fun collectPickerCards(out: RectList) {
         if (cached != null && cached.height == row.height && TextUtils.equals(cached.name, shown)) {
             kind = cached.kind
         } else {
-            val isA = pickerActionIds.any { row.findViewById<View>(it) != null }
-            val isF = !isA && pickerFooterId != 0 && row.findViewById<View>(pickerFooterId) != null
-            val isC = !isA && !isF && pickerSelectorId != 0 &&
+            val isS = screens != null && screens.holdsStrip(row)
+            val isA = !isS && pickerActionIds.any { row.findViewById<View>(it) != null }
+            val isF = !isS && !isA && pickerFooterId != 0 && row.findViewById<View>(pickerFooterId) != null
+            val isC = !isS && !isA && !isF && pickerSelectorId != 0 &&
                 row.findViewById<View>(pickerSelectorId) != null
-            kind = if (isA) 1 else if (isC) 2 else if (isF) 3 else 0
+            val isT = !isS && !isA && !isF && !isC && screens != null && screens.isTitle(row)
+            kind = if (isS) NewChatState.KIND_STRIP else if (isA) 1 else if (isC) 2 else if (isF) 3 else if (isT) NewChatState.KIND_TITLE else 0
             pickerRowKinds[row] = PickerRowKind(kind, row.height, shown?.toString())
         }
         if (kind == 0) continue
         if (kind == 1) runCatching { glassActionDisc(row) }
         if (kind == 3) runCatching { frostPickerDiscs(row) }
+        // A section title or the New rows strip: the New chat options place their glass.
+        if (kind >= NewChatState.KIND_TITLE) {
+            screens?.take(row, kind)
+            continue
+        }
         row.getLocationOnScreen(pickerAt)
         val t = pickerAt[1].toFloat()
         val b = (pickerAt[1] + row.height).toFloat()
@@ -196,6 +211,7 @@ private fun collectPickerCards(out: RectList) {
             2 -> {
                 if (t < cT) cT = t
                 if (b > cB) cB = b
+                screens?.contact(t, b)
             }
             else -> {
                 if (t < fT) fT = t
@@ -210,7 +226,7 @@ private fun collectPickerCards(out: RectList) {
     val radius = list.dp(CARD_RADIUS_DP)
 
     // One clip, the box the topmost card is clamped to; a partly scrolled row reaches the list's edge.
-    val clipTop = gap.toInt()
+    val clipTop = gap.toInt() + (if (screens != null) screens.extra else 0)
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
         list.outlineProvider = CardOutline(l.toInt(), clipTop, r.toInt(), list.height, radius)
@@ -236,8 +252,10 @@ private fun collectPickerCards(out: RectList) {
     }
     // Three groups, so the invite rows keep a card of their own instead of extending the contacts'.
     emit(aT, aB)
-    emit(cT, cB)
+    // With sections on, the contacts' cards come out of flush below instead.
+    if (screens?.sections != true) emit(cT, cB)
     emit(fT, fB)
+    screens?.flush(out, pickerAt[0] + l, pickerAt[0] + r, top, bottom, gap)
 }
 
 /** The New rows' discs: the accent circle is the icon's background, baked into its bitmap, or absent, so the glyph is lifted out white and the icon's box becomes a glass disc. */
@@ -247,10 +265,13 @@ private fun glassActionDisc(row: View) {
     if (icon.width <= 0 || icon.height <= 0) return
     row.setTag(pickerDiscTag, true)
     runCatching {
-        val glyph = glyphOf(icon.resources, icon.drawable)
-        if (glyph !== icon.drawable) icon.setImageDrawable(glyph)
-        // For an icon that was never a bitmap: a vector keeps its theme fill, and community's is dark.
-        icon.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        // A colour pack's glyph stays in its colours: lifting a white mask from it flattens it.
+        if (!keepsOwnColours(icon.drawable)) {
+            val glyph = glyphOf(icon.resources, icon.drawable)
+            if (glyph !== icon.drawable) icon.setImageDrawable(glyph)
+            // For an icon that was never a bitmap: a vector keeps its theme fill, and community's is dark.
+            icon.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        }
         frost(icon, allowSquare = true, ignorePadding = true)
     }
 }
@@ -266,7 +287,7 @@ private fun firstImageIn(v: View, depth: Int): ImageView? {
 }
 
 /** A bitmap icon's glyph as a white mask, chosen from the bitmap's own opacity, never assumed; any other drawable comes back unchanged. */
-private fun glyphOf(res: android.content.res.Resources, d: Drawable?): Drawable? {
+internal fun glyphOf(res: android.content.res.Resources, d: Drawable?): Drawable? {
     val src = (d as? BitmapDrawable)?.bitmap ?: return d
     return runCatching {
         val w = src.width
@@ -391,6 +412,8 @@ private fun syncPickerBand(root: ViewGroup, header: View) {
                     "band will be behind them and invisible",
             )
         }
+        // The big title's collapse takes this band before it is first drawn; any other picker keeps it as it is.
+        NewChatScreen.noteBand(header, band)
         abr.addView(
             band, insertAt,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, total).apply {
@@ -494,7 +517,7 @@ private fun collectMeTabCard(out: RectList) {
         // Gated on a real move: unconditional from this per-frame path it schedules frames forever.
         c.invalidateOutline()
     }
-    // Asserted every sync, never once: returning to a retained page cleared it and the block bled.
+    // Asserted every sync, never once: a retained page clears it on return and the block bleeds.
     if (!c.clipToOutline) c.clipToOutline = true
     // Collapsed far enough that nothing of the block is left below the header.
     if (bottom <= top) return
@@ -758,6 +781,12 @@ internal fun syncWdsSearchBar(bar: FrameLayout) {
         return
     }
 
+    // The picker's big title gives the bar's two buttons their own glass, so the capsule waits for the search field.
+    if (field == null && NewChatScreen.pillsInstead(bar)) {
+        wdsBarPanes[bar]?.get()?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        return
+    }
+
     var glass = wdsBarPanes[bar]?.get()
     if (glass == null || glass.parent !== bar) {
         val under = wallpaperUnderlay(bar)
@@ -791,7 +820,8 @@ internal fun syncWdsSearchBar(bar: FrameLayout) {
     if (list != null) {
         list.getLocationOnScreen(wdsBackAt)
         owner.getLocationOnScreen(wdsOwnerAt)
-        val covers = wdsBackAt[1] <= wdsOwnerAt[1]
+        // The new chat picker's list runs behind its header, but the band is its one live pane.
+        val covers = wdsBackAt[1] <= wdsOwnerAt[1] && !NewChatScreen.listReaches(bar)
         if (covers && glass.backdrop !== list) {
             glass.backdrop = list
         } else if (!covers && glass.backdrop != null) {

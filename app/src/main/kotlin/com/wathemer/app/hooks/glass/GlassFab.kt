@@ -14,18 +14,28 @@ import android.view.ViewGroup
 import android.view.ViewPropertyAnimator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.IosRecipe
+import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaIds
+import com.wathemer.app.hooks.WaeCompat
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.WeakHashMap
 
 @Volatile internal var fabIds: IntArray = IntArray(0)
+
+/** The buttons WaEnhancer's Floating Bottom Bar leaves where WhatsApp put them, which take its lift from us. */
+@Volatile internal var waeUnmovedFabIds: IntArray = IntArray(0)
+
+/** The gap WaEnhancer keeps between its bar and the buttons it lifts. */
+private const val WAE_FAB_GAP_DP = 8f
 
 private val chatFabTag = tagKey("wathemer-chat-fab")
 
@@ -110,6 +120,16 @@ internal fun floatNav(container: View) {
             val side = (16 * d).toInt()
             val lift = (16 * d).toInt()
 
+            if (WaeCompat.floatingBar) {
+                // WaEnhancer's bar is the tab bar here: the cards leave its room, and nothing floats.
+                bottomInset = h + lift
+                syncListCard()
+                applyLifts()
+                XposedBridge.log("[$TAG] nav not floated: WaEnhancer's Floating Bottom Bar holds the tab bar")
+                return
+            }
+            v.setTag(navMarginsTag, intArrayOf(lp.leftMargin, lp.topMargin, lp.rightMargin, lp.bottomMargin))
+
             lp.leftMargin = side
             lp.rightMargin = side
             lp.bottomMargin = lift
@@ -129,6 +149,46 @@ internal fun floatNav(container: View) {
         }
     })
     container.requestLayout()
+}
+
+/** The container's margins as WhatsApp laid them, to give back when WaEnhancer's bar takes the tab bar. */
+private val navMarginsTag = tagKey("wathemer-nav-margins")
+
+/** WaEnhancer's Floating Bottom Bar moved the tab bar: give the margins back, drop the pill's glass and stop lifting the buttons. */
+internal fun standDownForFloatingBar(bar: View) {
+    if (!WaeCompat.enabled || WaeCompat.floatingBar) return
+    val container = navHostRef?.get() ?: return
+    val content = contentRef?.get() ?: return
+    // All three in one window, so a stale reference to another window never reads as a move.
+    val root = container.rootView
+    if (bar.rootView !== root || content.rootView !== root) return
+    // It moved either with its container (Business, older builds) or out of it (the wrapper inside the container moved).
+    val kept = container.parent === content.parent
+    if (kept && isAncestorOf(container, bar)) return
+    WaeCompat.noteFloatingBar()
+    // A container that moved carries WaEnhancer's own margins; only one left in place still holds ours.
+    if (kept) runCatching { restoreNavMargins(container) }.onFailure { HookLog.fail("compat/floatingBar", it) }
+    runCatching {
+        for (ref in listOf(navGlassRef, navShadowRef)) {
+            val pane = ref?.get() ?: continue
+            (pane.parent as? ViewGroup)?.removeView(pane)
+        }
+    }.onFailure { HookLog.fail("compat/floatingBar", it) }
+    navGlassRef = null
+    navShadowRef = null
+    navGeom = null
+    fabLift.clear()
+    HookLog.hit("compat/floatingBar", "the tab bar is WaEnhancer's")
+}
+
+private fun restoreNavMargins(container: View) {
+    val saved = container.getTag(navMarginsTag) as? IntArray ?: return
+    val lp = container.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    lp.leftMargin = saved[0]
+    lp.topMargin = saved[1]
+    lp.rightMargin = saved[2]
+    lp.bottomMargin = saved[3]
+    container.layoutParams = lp
 }
 
 /** A pane behind the nav pill, in id/content; an opaque user nav colour still wins and stays pill-shaped. */
@@ -275,18 +335,39 @@ private fun injectIosBarShadow(parent: ViewGroup, glass: View, side: Int, h: Int
     navHostRef?.get()?.let { bindPane(shadow, it, "nav shadow") }
 }
 
+/** WaEnhancer's own lift for a button, up by its bar's container and a gap; NaN until that container is laid out. */
+private fun waeLift(content: View): Float {
+    val container = navBarRef?.get()?.parent as? View ?: return Float.NaN
+    if (container.height <= 0) return Float.NaN
+    return -(container.height + (WAE_FAB_GAP_DP * content.resources.displayMetrics.density).toInt()).toFloat()
+}
+
 /** Lift the FABs clear of the pill with ONE group shift from the lowest button; per-button clamping collapsed them onto each other. */
 internal fun applyLifts() {
     val content = contentRef?.get() ?: return
     val inset = bottomInset
     if (inset <= 0 || content.height <= 0) return
+    // WaEnhancer lifts three of the buttons and the others take its lift; every button is held where it stands, through a snackbar too.
+    if (WaeCompat.floatingBar) {
+        val lift = waeLift(content)
+        for (id in fabIds) {
+            val v = content.findViewById<View>(id) ?: continue
+            if (v.parent !== content || v.height <= 0) continue
+            if (!lift.isNaN() && id in waeUnmovedFabIds && v.translationY != lift) v.translationY = lift
+            fabLift[v.animate()] = v.translationY
+            runCatching { glassFab(v) }
+                .onFailure { XposedBridge.log("[$TAG] glassFab threw: $it") }
+        }
+        return
+    }
     val gap = (16 * content.resources.displayMetrics.density).toInt()
-    val limit = content.height - inset - gap
+    val limit = content.height - inset - gap - com.wathemer.app.hooks.screens.ChatsHeaderScreen.fabExtra()
 
     var shift = 0
     for (id in fabIds) {
         val v = content.findViewById<View>(id) ?: continue
-        if (v.parent !== content || v.height <= 0) continue
+        // A GONE button keeps the frame it last had, which would hold the group too high once the content shrinks.
+        if (v.parent !== content || v.height <= 0 || v.visibility == View.GONE) continue
         shift = maxOf(shift, v.bottom - limit)
     }
     val want = -shift.coerceAtLeast(0).toFloat()
@@ -343,11 +424,14 @@ private var wdsFabFieldResolved = false
 private fun glassFab(v: View) {
     if (v.width <= 0 || v.height <= 0) return
 
-    // ExtendedMiniFab is the ViewGroup; every FAB proper is an ImageView.
+    // ExtendedMiniFab is the ViewGroup, the Start a call pill a button, and every FAB proper an ImageView.
     if (v is ViewGroup) {
         if (miniFabColored) return
         flattenFab(v)
         clearBg(v, "extended_mini_fab")
+    } else if (v is TextView) {
+        if (fabColored) return
+        glassExtendedFab(v)
     } else {
         if (fabColored) return
         flattenFab(v)
@@ -365,6 +449,34 @@ private fun glassFab(v: View) {
         }
     }
     syncFabPane(v)
+}
+
+private var extendedIconTint: Method? = null
+
+private var extendedIconTintResolved = false
+
+private val extendedTintTag = tagKey("wathemer-extended-fab-tint")
+
+/** The Start a call pill is a MaterialButton without WDSFab's fields: the tint clears its fill, label and icon go white, a pane is the button. */
+private fun glassExtendedFab(v: TextView) {
+    flattenFab(v)
+    val tint = v.backgroundTintList
+    if (tint == null || tint.defaultColor != Color.TRANSPARENT) {
+        v.backgroundTintList = fabTint
+        logOnce("start call pill cleared (${v.width}x${v.height})")
+    }
+    if (v.currentTextColor != Color.WHITE) v.setTextColor(Color.WHITE)
+    if (!extendedIconTintResolved) {
+        extendedIconTintResolved = true
+        // MaterialButton is not linked here, so its public setIconTint is reached by name.
+        extendedIconTint = runCatching { v.javaClass.getMethod("setIconTint", ColorStateList::class.java) }.getOrNull()
+        if (extendedIconTint == null) logOnce("start call pill: setIconTint not found, the icon keeps its ink")
+    }
+    // Once per button: MaterialButton keeps the tint through its own setIcon calls.
+    if (v.getTag(extendedTintTag) == null) {
+        v.setTag(extendedTintTag, true)
+        extendedIconTint?.let { m -> runCatching { m.invoke(v, fabIconTint) } }
+    }
 }
 
 private val pageFabPanes = WeakHashMap<View, WeakReference<GlassView>>()
@@ -410,6 +522,68 @@ internal fun glassAttachFab(v: View) {
         v.foreground = FrostDrawable(
             v, null, v.dp(FAB_RADIUS_DP), 0,
             strokeWidth = chipRimWidth(v), strokeColor = chipRim(v),
+            ignorePadding = true,
+        )
+    }
+}
+
+private val pickerFabFillTag = tagKey("wathemer-picker-fab-fill")
+
+private val pickerFabRimTag = tagKey("wathemer-picker-fab-rim")
+
+/** 1 for a WDSFab, 2 for a WDSExtendedFab, found by class name up the chain; 0 for any other view, which is no fab of ours. */
+private fun wdsFabKind(v: View): Int {
+    var c: Class<*>? = v.javaClass
+    while (c != null) {
+        when (c.name) {
+            "com.whatsapp.ui.wds.components.fab.WDSFab" -> return 1
+            "com.whatsapp.ui.wds.components.fab.WDSExtendedFab" -> return 2
+        }
+        c = c.superclass
+    }
+    return 0
+}
+
+/** ok_btn and next_btn are shared with plain buttons, so a handler asks this before it touches one. */
+internal fun isWdsFab(v: View): Boolean = wdsFabKind(v) != 0
+
+/** A picker's own Next or check shows and hides itself, so only its fill goes see-through and its rim rides the foreground; a pane would not follow that animation. */
+internal fun glassPickerFab(fab: View) {
+    if (fabColored || fab.width <= 0 || fab.height <= 0) return
+    val kind = wdsFabKind(fab)
+    if (kind == 0) return
+    val fill = fab.getTag(pickerFabFillTag) as? ColorStateList
+        ?: ColorStateList.valueOf(chipTint(fab)).also { fab.setTag(pickerFabFillTag, it) }
+    // The fields first: flattening zeroes WDSFab's own elevation field, which is only known once resolved.
+    if (kind == 1) ensureWdsFabFields(fab)
+    flattenFab(fab)
+    if (kind == 1) {
+        val f = wdsFabTintField ?: return
+        // setWdsFabStyle rebuilds the field after attach; the identity check keeps this every-layout re-apply cheap.
+        if (runCatching { f.get(fab) }.getOrNull() !== fill) {
+            runCatching { f.set(fab, fill) }
+            fab.backgroundTintList = fill
+            wdsFabIconField?.let { icon ->
+                runCatching { icon.set(fab, fabIconTint) }
+                (fab as? ImageView)?.imageTintList = fabIconTint
+            }
+            logOnce("picker fab glassed (${fab.width}x${fab.height})")
+        }
+    } else {
+        // A MaterialButton, so its public setters work.
+        val label = fab as? TextView ?: return
+        if (label.backgroundTintList !== fill) {
+            label.backgroundTintList = fill
+            logOnce("picker extended fab glassed (${fab.width}x${fab.height})")
+        }
+        if (label.currentTextColor != Color.WHITE) label.setTextColor(Color.WHITE)
+    }
+    if (fab.getTag(pickerFabRimTag) == null) {
+        fab.setTag(pickerFabRimTag, true)
+        // Clamped to half the height at draw, so the label pill comes out a stadium and the square fab keeps its own corner.
+        fab.foreground = FrostDrawable(
+            fab, null, if (kind == 2) Float.MAX_VALUE else fab.dp(FAB_RADIUS_DP), 0,
+            strokeWidth = chipRimWidth(fab), strokeColor = chipRim(fab),
             ignorePadding = true,
         )
     }
@@ -484,7 +658,7 @@ private fun flattenFab(v: View) {
     v.translationZ = 0f
 }
 
-/** A real pane, not a tint: rows pass under a floating button and stayed legible; chips scroll with the content, so they may tint. */
+/** A real pane, not a tint: rows pass under a floating button and a flat tint leaves their text sharp; chips scroll with the content, so they may tint. */
 private fun syncFabPane(fab: View) {
     val content = contentRef?.get() ?: return
     val backdrop = pagerHolderRef?.get() ?: return

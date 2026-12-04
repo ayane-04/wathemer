@@ -74,6 +74,15 @@ object BubbleStyles {
     fun assetPrefix(styleValue: Int): String? =
         if (styleValue <= 0) null else ALL.getOrNull(styleValue - 1)?.asset
 
+    /** Stored value for the asset a theme file or chat theme carries, or 0 when this version has no such style. */
+    fun styleOf(asset: String?): Int = if (asset == null) 0 else ALL.indexOfFirst { it.asset == asset } + 1
+
+    /** The first colour artwork style; the registry lists every mask before it, so a missing marker reads as no art at all. */
+    private val FIRST_ART: Int = ALL.indexOfFirst { it.asset == "altcr" }.let { if (it < 0) Int.MAX_VALUE else it + 1 }
+
+    /** True for finished colour artwork, which glass draws as it is; every other style is a mask that glass can take as its edge. */
+    fun isColourArt(styleValue: Int): Boolean = styleValue >= FIRST_ART
+
     /** Picker labels, index-aligned with the stored pref value (entry 0 = off). */
     val NAMES: List<String> = listOf("Off (stock)") + ALL.map { it.label }
 }

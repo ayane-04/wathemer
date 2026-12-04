@@ -16,7 +16,9 @@ import androidx.core.view.WindowInsetsCompat
 import com.wathemer.app.settings.nav.rememberNavController
 import com.wathemer.app.settings.pages.ChatRequest
 import com.wathemer.app.settings.pages.pendingChatRequest
+import com.wathemer.app.settings.pages.pendingChatThemeRequest
 import com.wathemer.app.settings.pages.pendingThemeFile
+import com.wathemer.app.settings.prefs.ChatThemeLibrary
 import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
 import com.wathemer.app.settings.prefs.FontLibrary
 import com.wathemer.app.settings.prefs.Prefs
@@ -85,6 +87,10 @@ class MainActivity : ComponentActivity() {
                 if (n > 0) Log.i("WaThemer.Prefs", "token-collision migration: dodged $n token(s)")
             }
             .onFailure { Log.w("WaThemer.Prefs", "token-collision migration threw: $it") }
+        // The hook reads the old and the new ids alike, so this owes WhatsApp no restart.
+        runCatching { prefs.migrateIconPack() }
+            .onSuccess { moved -> if (moved) Log.i("WaThemer.Prefs", "icon pack migration: the retired flag or pack id was rewritten") }
+            .onFailure { Log.w("WaThemer.Prefs", "icon pack migration threw: $it") }
         // Moves the pre-library Downloads font into the library; WhatsApp could never read it there.
         runCatching { FontLibrary.migrateLegacyDownloadsFont(this, prefs) }
             .onSuccess { e ->
@@ -113,7 +119,7 @@ class MainActivity : ComponentActivity() {
     /** Back from elsewhere: a store download the system cut off while the app was away picks up where it stopped. */
     override fun onResume() {
         super.onResume()
-        StoreSession.resumePaused(this)
+        openPrefs?.let { StoreSession.resumePaused(this, it) }
     }
 
     /** Edits made this session postdate the launch snapshot, and leaving for the installer lands here. */
@@ -144,12 +150,16 @@ class MainActivity : ComponentActivity() {
         val jid = intent?.getStringExtra(ChatWallpaperLibrary.EXTRA_JID) ?: return
         val name = intent.getStringExtra(ChatWallpaperLibrary.EXTRA_NAME)
         val sentAt = intent.getLongExtra(ChatWallpaperLibrary.EXTRA_SENT_AT, 0L)
+        val kind = intent.getStringExtra(ChatThemeLibrary.EXTRA_KIND)
         intent.removeExtra(ChatWallpaperLibrary.EXTRA_JID)
         intent.removeExtra(ChatWallpaperLibrary.EXTRA_NAME)
         intent.removeExtra(ChatWallpaperLibrary.EXTRA_SENT_AT)
+        intent.removeExtra(ChatThemeLibrary.EXTRA_KIND)
         setIntent(intent)
         if (jid.isBlank() || System.currentTimeMillis() - sentAt > ChatWallpaperLibrary.HANDOFF_MAX_AGE_MS) return
-        pendingChatRequest.value = ChatRequest(jid, ChatWallpaperLibrary.sanitizeName(name, null, jid))
+        val request = ChatRequest(jid, ChatWallpaperLibrary.sanitizeName(name, null, jid))
+        // The chat menu's theme item says so in the Intent; the wallpaper item says nothing.
+        if (kind == ChatThemeLibrary.KIND_THEME) pendingChatThemeRequest.value = request else pendingChatRequest.value = request
     }
 }
 

@@ -32,10 +32,14 @@ import com.wathemer.app.glass.GlassShader
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.WallpaperLook
 import com.wathemer.app.hooks.ActivityLifecycle
+import com.wathemer.app.hooks.ChatThemes
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.WaIds
+import com.wathemer.app.hooks.screens.InfoPages
+import com.wathemer.app.hooks.screens.ScreensHook
+import com.wathemer.app.hooks.screens.UpdatesScreen
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.settings.prefs.Prefs
@@ -43,12 +47,14 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 
 object GlassHook {
 
 
     private val frostHostListenerTag = tagKey("wathemer-frost-host-listener")
     private val tilePillTag = tagKey("wathemer-tile-pill")
+    private val pickerFabTag = tagKey("wathemer-picker-fab-listener")
 
 
     fun install(app: Application) {
@@ -92,7 +98,7 @@ object GlassHook {
                 "stillSkips=${GlassView.stillSkipsScroll} mediaViewer=$MEDIA_VIEWER " +
                 "oneBlur=$ONE_BLUR frostSigma=$frostSigmaScreen snapRadius=$snapRadius optics=$SMALL_OPTICS " +
                 "popupMorph=${GlassPopupMorph.enabled} rowOptics=$ROW_OPTICS immersiveNav=$IMMERSIVE_NAV " +
-                "iosStyle=$IOS_STYLE " +
+                "iosStyle=$IOS_STYLE glassBubbles=$GLASS_BUBBLES mediaFrame=$MEDIA_FRAME " +
                 "rim=$RIM_ALPHA/${RIM_WIDTH_DP}dp " +
                 "rimAngle=${GlassParams.defaultRimStrokeAngle}",
         )
@@ -139,6 +145,8 @@ object GlassHook {
             HookLog.skip("install/GlassHook", "header or pager_holder id missing")
             return
         }
+        // Before every glass handler, so an area handler on a shared id runs first; after the id check, so no option acts without glass.
+        ScreensHook.install(app)
 
         // @android:id/list is a framework id getIdentifier cannot resolve; ViewThemeDispatcher matches raw ints.
         ViewThemeDispatcher.onId(android.R.id.list) { v -> runCatching { extendList(v) } }
@@ -204,15 +212,11 @@ object GlassHook {
         if (rowCenterId != 0) ViewThemeDispatcher.onId(rowCenterId) { v ->
             runCatching { dressMessageInfo(v) }.onFailure { XposedBridge.log("[$TAG] message info threw: $it") }
         }
+        pickerContentId = res.waId("multiple_contact_picker_content", pkg)
         // Manifest names never obfuscate, so sub-pages match by prefix; ride the lifecycle callbacks, never Activity.onPostCreate.
         ActivityLifecycle.onCreated("glassCards") { a ->
+            if (!isCardedPage(a)) return@onCreated
             val name = a.javaClass.name
-            if (CARDED_ACTIVITY_PREFIXES.none { name.startsWith(it) }) return@onCreated
-            // Sheet activities already carry the sheet pane; a card under a sheet is buried work.
-            if (a.javaClass.simpleName.endsWith("BottomSheetActivity")) return@onCreated
-            if (a.javaClass.simpleName.endsWith("Sheet")) return@onCreated
-            // Both draw a full-screen doodle SIBLING under the content; a sibling is invisible to the ancestor walk, so they are named.
-            if (a.javaClass.simpleName == "About" || a.javaClass.simpleName == "Licenses") return@onCreated
             val label = "${name.split('.').getOrElse(2) { "page" }}/${a.javaClass.simpleName}"
             // The breadcrumb that separates "hook never fired" from a silent guard.
             logOnce("card path armed: $label")
@@ -230,8 +234,8 @@ object GlassHook {
         // ── Settings pages whose scroller comes and goes ───────────────────────────────
         // A card per scroller, shown only while it is: the page scroller test misses a short list and a swapped-in scroller.
         for ((scrollerName, owner, label) in listOf(
-            Triple("list_view", "com.whatsapp.location.ui.LiveLocationPrivacy", "live location"),
-            Triple("live_location_not_sharing", "com.whatsapp.location.ui.LiveLocationPrivacy", "live location"),
+            Triple("list_view", LIVE_LOCATION_PAGE, "live location"),
+            Triple("live_location_not_sharing", LIVE_LOCATION_PAGE, "live location"),
             Triple("limit_sharing_legacy_root", "com.whatsapp.limitsharing.LimitSharingSettingActivity", "limit sharing"),
             Triple("acpv2_root", "com.whatsapp.limitsharing.LimitSharingSettingActivity", "limit sharing"),
             // Each step of the delete flow is a fragment with a scroller of its own.
@@ -261,15 +265,17 @@ object GlassHook {
                 .onFailure { XposedBridge.log("[$TAG] gallery card threw: $it") }
         }
 
-        // Starred's list is the framework android.R.id.list, shared with the chat list, so it is reached through its own container.
+        // Starred's list is android.R.id.list, or recycler_view in the WDS variant; both ids are shared, so it is reached through its own container.
         val starredId = res.waId("starred_messages_content", pkg)
+        val wdsListId = res.waId("recycler_view", pkg)
         if (starredId != 0) ViewThemeDispatcher.onId(starredId) { v ->
-            val list = (v as? ViewGroup)?.findViewById<View>(android.R.id.list) ?: return@onId
+            val page = v as? ViewGroup ?: return@onId
+            val list = page.findViewById<View>(android.R.id.list)
+                ?: (if (wdsListId != 0) page.findViewById<View>(wdsListId) else null) ?: return@onId
             runCatching { injectContentCard(list, "starred") }
                 .onFailure { XposedBridge.log("[$TAG] starred card threw: $it") }
         }
         // Their rows are messages outside a chat, placing their own bubble glass; per resume, as Message info can come and go above them.
-        val wdsListId = res.waId("recycler_view", pkg)
         ActivityLifecycle.onResumed("glassMessageLists") { a ->
             if (a.javaClass.name != STARRED_ACTIVITY && a.javaClass.name != KEPT_ACTIVITY) return@onResumed
             val content = a.findViewById<ViewGroup>(android.R.id.content) ?: return@onResumed
@@ -277,7 +283,7 @@ object GlassHook {
                 runCatching {
                     val list = content.findViewById<ViewGroup>(android.R.id.list)
                         ?: (if (wdsListId != 0) content.findViewById<ViewGroup>(wdsListId) else null)
-                    list?.let { registerMessageList(it) }
+                    if (GLASS_BUBBLES) list?.let { registerMessageList(it) }
                 }.onFailure { XposedBridge.log("[$TAG] message list rows threw: $it") }
             }
         }
@@ -351,7 +357,7 @@ object GlassHook {
                     if (view.height <= 0) return@addOnLayoutChangeListener
                     val r = Rect(0, 0, view.width, view.height)
                     if (content.offsetDescendantRect(view, r)) {
-                        homeBarTop = r.top
+                        homeBarTop = r.top + com.wathemer.app.hooks.screens.ChatsHeaderScreen.searchShift(view)
                         homeBarHeight = r.height()
                     }
                     // No return trigger here: layout fires too early or not at all; the pane's hide callback drives it.
@@ -441,6 +447,8 @@ object GlassHook {
             HookLog.arm("compat/trayStack")
             // WhatsApp measures the tray before it shows; the column must be what it measures.
             HookLog.arm("compat/trayPlace")
+            // Its Floating Bottom Bar: the pill, its glass and the button lifts stand down once the tab bar is seen to have moved.
+            HookLog.arm("compat/floatingBar")
             runCatching { hookWaeTrayPlacement(app, app.classLoader) }
                 .onFailure { logOnce("tray placement hook threw: $it") }
             ViewThemeDispatcher.onView { v ->
@@ -462,16 +470,20 @@ object GlassHook {
         val pinnedId = res.waId("conversations_filter_pinned_button_container", pkg)
         // The region filters ride along: their chips have no ids, only content-descs, so the host is the handle there too.
         val filterListId = res.waId("filter_list", pkg)
-        for (hid in listOf(chipHostId, pinnedId, filterListId)) {
+        // The Updates page's channel interests are chips of the same kind.
+        val interestsId = res.waId("interests_chip_group", pkg)
+        for (hid in listOf(chipHostId, pinnedId, filterListId, interestsId)) {
             if (hid == 0) continue
             ViewThemeDispatcher.onId(hid) { host ->
                 val hv = host as? ViewGroup ?: return@onId
                 val frostKids = Runnable {
+                    // The segmented capsule takes the whole row, or stands down and leaves the pills below.
+                    if (com.wathemer.app.hooks.screens.ChatsListScreen.dressChipRow(hv)) return@Runnable
                     for (i in 0 until hv.childCount) {
                         // iOS style draws its chips as WhatsApp for iPhone does, without glass.
                         runCatching {
                             val chip = hv.getChildAt(i) ?: return@runCatching
-                            if (IOS_STYLE) iosChip(chip) else frost(chip)
+                            if (IOS_STYLE) iosChip(chip) else frost(chip, sampled = com.wathemer.app.hooks.screens.ChatsListScreen.chipsSampled(hv))
                         }
                     }
                 }
@@ -507,13 +519,15 @@ object GlassHook {
         )) {
             val quoteFrameId = res.waId(frameName, pkg)
             if (quoteFrameId == 0) continue
-            installQuoteMaskKill(quoteFrameId)
             // The compose and draft quotes sit on the compose pill's live glass, which a wallpaper fill would cover.
             val onLiveGlass = frameName.startsWith("composer_") || frameName.startsWith("voice_note_draft_")
+            installQuoteMaskKill(quoteFrameId, onLiveGlass)
             ViewThemeDispatcher.onId(quoteFrameId) { v ->
                 if (!quoteColored) {
                     // The compose quote attaches as quoted_message_frame and is renamed after, so where it sits decides too.
                     val onCompose = onLiveGlass || convFooterRef?.get()?.let { isAncestorOf(it, v) } == true
+                    // A bubble's own quote is WhatsApp's own while the bubbles are not glass.
+                    if (!onCompose && !GLASS_BUBBLES) return@onId
                     if (onCompose) {
                         frostOnLayoutWith(v, chipTint(v, QUOTE_ALPHA), v.dp(QUOTE_RADIUS_DP))
                     } else {
@@ -564,7 +578,7 @@ object GlassHook {
         if (headerTvId != 0) ViewThemeDispatcher.onId(headerTvId) { v ->
             val tv = v as? TextView ?: return@onId
             if (tv.typeface?.isBold != true) {
-                tv.setTypeface(tv.typeface, Typeface.BOLD)
+                tv.setTypeface(com.wathemer.app.hooks.FontSwap.weightBase(tv.typeface), Typeface.BOLD)
             }
         }
 
@@ -656,9 +670,7 @@ object GlassHook {
                 (v as? ViewGroup)?.clipToPadding = false
                 channelListRef = WeakReference(v)
                 channelHostRef = WeakReference(host)
-                runCatching { injectChannelCard(host) }
-                    .onFailure { XposedBridge.log("[$TAG] injectChannelCard threw: $it") }
-                syncChannelCard()
+                seatChannelCard(host, v)
                 if (host.getTag(channelCardTag) == null) {
                     host.setTag(channelCardTag, true)
                     host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -818,12 +830,14 @@ object GlassHook {
             }
         }
 
-        // action_tile_icon is shared beyond these groups; only tiles under a known one frost, or the community tiles get it too.
+        // action_tile_icon is shared beyond these groups (the attach sheet has its own); only tiles under a known one frost.
         val tileIconId = res.waId("action_tile_icon", pkg)
         val tileGroupIds = intArrayOf(
             res.waId("call_log_actions", pkg),          // the call log's row of three
             res.waId("business_details_actions", pkg),  // contact info's row under the name
             res.waId("group_details_actions", pkg),      // group info's row under the subject
+            res.waId("newsletter_details_actions", pkg), // channel info's row of four
+            res.waId("community_home_header_actions", pkg), // community info's row of three
         ).filter { it != 0 }.toIntArray()
         if (tileIconId != 0 && tileGroupIds.isNotEmpty()) ViewThemeDispatcher.onId(tileIconId) { v ->
             var p: Any? = v.parent
@@ -833,6 +847,8 @@ object GlassHook {
                 p = p.parent
             }
             if (!known) return@onId
+            // Info buttons as tiles put the glass on the whole tile instead of the icon.
+            if (InfoPages.tileFor(v)) return@onId
             frostCircleOnLayout(v)
         }
 
@@ -975,6 +991,8 @@ object GlassHook {
         )) {
             val pid2 = res.waId(n, pkg)
             if (pid2 != 0) ViewThemeDispatcher.onId(pid2) { v ->
+                // A reaction hangs on its bubble, so a solid bubble keeps WhatsApp's own.
+                if (n == "reactions_bubble_layout" && !GLASS_BUBBLES) return@onId
                 watchFrostPosition(v)
                 val apply = Runnable {
                     runCatching {
@@ -1039,6 +1057,23 @@ object GlassHook {
             if (pickerShadowId != 0) {
                 (v as? ViewGroup)?.findViewById<View>(pickerShadowId)?.let { s ->
                     if (s.visibility != View.INVISIBLE) s.visibility = View.INVISIBLE
+                }
+            }
+        }
+
+        // ── The pickers' own buttons ─────────────────────────────────────────────────────
+        // Next on the multi-select pickers, the check on New group and Next on New community; the ids are shared with plain buttons, so the fab class scopes them.
+        for (n in listOf("next_btn", "ok_btn", "new_community_next_button")) {
+            val fabId = res.waId(n, pkg)
+            if (fabId == 0) continue
+            ViewThemeDispatcher.onId(fabId) { v ->
+                if (!isWdsFab(v) || (n == "next_btn" && (pickerContentId == 0 || !insideId(v, pickerContentId, 4)))) return@onId
+                // Attach precedes layout and WDSFab rebuilds its fill after it, so the treatment runs from the button's own layout passes.
+                if (v.getTag(pickerFabTag) == null) {
+                    v.setTag(pickerFabTag, true)
+                    v.addOnLayoutChangeListener { b, _, _, _, _, _, _, _, _ ->
+                        runCatching { glassPickerFab(b) }.onFailure { logOnce("picker fab $n threw: $it") }
+                    }
                 }
             }
         }
@@ -1166,6 +1201,7 @@ object GlassHook {
         val dateRowId = res.waId("conversation_row_date_divider", pkg)
         if (dateRowId != 0) ViewThemeDispatcher.onId(dateRowId) { v ->
             if (v is ViewStub) return@onId
+            if (com.wathemer.app.hooks.screens.ChatScreen.plainDate(v)) return@onId
             liquidFrostOnLayout(v, keepPadding = true, optics = true)
         }
         // Otherwise the scroll date shows behind the header capsule.
@@ -1175,6 +1211,8 @@ object GlassHook {
         }
         val tiBubbleId = res.waId("ti_bubble", pkg)
         if (tiBubbleId != 0) ViewThemeDispatcher.onId(tiBubbleId) { v ->
+            // It is a bubble, so it follows the bubbles.
+            if (!GLASS_BUBBLES) return@onId
             // Only the bubble; the dots are a sibling drawable and must keep animating.
             liquidFrostOnLayout(v, keepPadding = true, optics = true)
         }
@@ -1186,17 +1224,28 @@ object GlassHook {
             padUnreadPill(v)
             liquidFrostOnLayout(v, keepPadding = true, optics = true)
         }
-        // info is one of the most reused ids in the app, so the activity scope.
-        val e2eInfoId = res.waId("info", pkg)
         // A video's label and a document's page count sit inside their own bubble and are no notice.
         val infoInBubbleIds = intArrayOf(
             res.waId("video_info_view", pkg), res.waId("media_container", pkg),
             res.waId("info_touch_target", pkg), res.waId("metadata_container", pkg),
         ).filter { it != 0 }.toIntArray()
-        if (e2eInfoId != 0) ViewThemeDispatcher.onId(e2eInfoId) { v ->
-            if (infoInBubbleIds.contains((v.parent as? View)?.id ?: View.NO_ID)) return@onId
+        // info is one of the most reused ids in the app, so the activity scope; a join request renames it at bind and two ad notices at construction.
+        for (noticeName in listOf(
+            "info", "group_membership_approval_request_system_message_text",
+            "ctwa_data_disclosure_system_message_text", "partner_deeplink_context_system_message_text",
+        )) {
+            val noticeId = res.waId(noticeName, pkg)
+            if (noticeId != 0) ViewThemeDispatcher.onId(noticeId) { v ->
+                if (infoInBubbleIds.contains((v.parent as? View)?.id ?: View.NO_ID)) return@onId
+                if (activityOf(v)?.javaClass?.name?.endsWith(".Conversation") != true) return@onId
+                liquidFrostOnLayout(v, 16f, keepPadding = true)
+            }
+        }
+        // The card for an unsaved number floats over the chat like a banner, so it takes the banner's tint-only frost.
+        val strangerCardId = res.waId("block_add_footer_floating_content", pkg)
+        if (strangerCardId != 0) ViewThemeDispatcher.onId(strangerCardId) { v ->
             if (activityOf(v)?.javaClass?.name?.endsWith(".Conversation") != true) return@onId
-            liquidFrostOnLayout(v, 16f, keepPadding = true)
+            frostOnLayoutWith(v, chipTint(v), v.dp(16f), ignorePadding = true)
         }
 
         // With no bubble on the row this timestamp chip IS the surface; everywhere else it sits inside a bubble already.
@@ -1242,7 +1291,7 @@ object GlassHook {
                 logOnce("send button elevation zeroed")
             }
             // The fill is a RippleDrawable, so clearing it also costs the touch ripple; stands down for a user colour.
-            if (!sendColored) clearBg(v, "send_container")
+            if (!sendColored && !ChatThemes.sendOwned(v)) clearBg(v, "send_container")
         }
 
         // ── The video message recorder ───────────────────────────────────────────────────
@@ -1284,11 +1333,17 @@ object GlassHook {
             val gid = res.waId(n, pkg)
             if (gid == 0) continue
             ViewThemeDispatcher.onId(gid) { v ->
-                if (!sendIconColored) {
+                if (!sendIconColored && !ChatThemes.sendIconOwned(v)) {
                     (v as? ImageView)?.imageTintList =
                         ColorStateList.valueOf(Color.WHITE)
                 }
             }
+        }
+        // The forward and share picker's send disc is WhatsApp-green; send is shared with the chat and the editors, so the picker's own root scopes it, after the glyph above.
+        val pickerSendId = res.waId("send", pkg)
+        if (pickerSendId != 0 && pickerId != 0) ViewThemeDispatcher.onId(pickerSendId) { v ->
+            if (sendColored || (v.parent as? View)?.id != pickerId) return@onId
+            runCatching { frostAttachSend(v, glyph = !sendIconColored) }.onFailure { logOnce("picker send frost threw: $it") }
         }
 
         // ── The follow button on the updates card ──────────────────────────────────────
@@ -1338,7 +1393,7 @@ object GlassHook {
         }
         val hiddenDiscId = res.waId("contact_selector", pkg)
         if (statusTrayId != 0 && hiddenDiscId != 0) ViewThemeDispatcher.onId(hiddenDiscId) { v ->
-            if (insideId(v, statusTrayId, 5)) frostCircleOnLayout(v)
+            if (insideId(v, statusTrayId, 5) && UpdatesScreen.isHiddenDisc(v)) frostCircleOnLayout(v)
         }
         // The megaphone card root carries the fill but no id; its action button names it.
         val megaBtnId = res.waId("megaphone_action_button", pkg)
@@ -1494,6 +1549,8 @@ object GlassHook {
             val pickerStripOnly = n == "recipients_container"
             if (did2 != 0) ViewThemeDispatcher.onId(did2) { v ->
                 if (pickerStripOnly && !inOverlayWindow(v) && activityOf(v)?.javaClass?.name?.contains(".picker.") != true) return@onId
+                // In the picker's own window the footer holding the strip is already frosted, and a second frost doubles the tint.
+                if (pickerStripOnly && !inOverlayWindow(v) && pickerFooterId != 0 && insideId(v, pickerFooterId, 3)) return@onId
                 behindOrLiquidFrost(v, CARD_RADIUS_DP, TINT_ALPHA)
             }
         }
@@ -1508,6 +1565,8 @@ object GlassHook {
                     .onFailure { XposedBridge.log("[$TAG] panelGlass($n) threw: $it") }
             }
         }
+        // Registered after the loop above: the sheet's card arms once its pane exists.
+        GlassAttachSheet.install(res, pkg)
         // Its own opaque bar would sit as a slab on that glass; the panel behind is the surface.
         val emojiBarId = res.waId("emoji_edit_text_toolbar", pkg)
         if (emojiBarId != 0) ViewThemeDispatcher.onId(emojiBarId) { v ->
@@ -1633,15 +1692,16 @@ object GlassHook {
             if (hid == 0) continue
             ViewThemeDispatcher.onId(hid) { holder ->
                 val icon = holder.findViewById<View>(attachIconId) ?: return@onId
+                // Before the first layout, so the row is already its grown height.
+                runCatching { GlassAttachSheet.squareTile(icon) }.onFailure { logOnce("attach tile square threw: $it") }
                 // On layout: at attach the icon is 0x0 and frost refuses it. Registration guarded, the frost is not.
                 if (icon.getTag(tilePillTag) == null) {
                     icon.setTag(tilePillTag, true)
                     icon.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                        runCatching { frost(v, allowSquare = true, ignorePadding = true) }
+                        runCatching { GlassAttachSheet.frostTile(v) }
                     }
                 }
-                // ignorePadding is the pill-vs-lozenge difference: an icon button's padding is glyph space, not chip inset.
-                icon.post { runCatching { frost(icon, allowSquare = true, ignorePadding = true) } }
+                icon.post { runCatching { GlassAttachSheet.frostTile(icon) } }
             }
         }
 
@@ -1757,7 +1817,11 @@ object GlassHook {
             val nid = res.waId(n, pkg)
             if (nid == 0) continue
             ViewThemeDispatcher.onId(nid) { v ->
-                if (n == "bottom_nav") navBarRef = WeakReference(v)
+                if (n == "bottom_nav") {
+                    navBarRef = WeakReference(v)
+                    // Its Floating Bottom Bar moves the tab bar after the pill has floated, and the bar attaches again from where it lands.
+                    runCatching { standDownForFloatingBar(v) }.onFailure { HookLog.fail("compat/floatingBar", it) }
+                }
                 roundView(v, n)
                 // The outline provider reads view.height, so invalidate on resize; registration guarded, roundView is not.
                 if (v.getTag(navRoundListenerTag) == null) {
@@ -1794,10 +1858,12 @@ object GlassHook {
             if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
         }
         // Not per-view attach callbacks: fab's onId never fires again after a recreation, so id/content's layout drives it.
-        fabIds = listOf("fab", "extended_mini_fab", "fab_second")
+        fabIds = listOf("fab", "extended_mini_fab", "fab_second", "fab_third", "fabText")
             .map { res.waId(it, pkg) }
             .filter { it != 0 }
             .toIntArray()
+        // WaEnhancer's Floating Bottom Bar moves the other three and not these.
+        waeUnmovedFabIds = listOf("fab_third", "fabText").map { res.waId(it, pkg) }.filter { it != 0 }.toIntArray()
         ensureFabSlideHook()
         runCatching {
             val p = ModulePrefs.open()
@@ -1908,15 +1974,34 @@ object GlassHook {
             "media_container",
             "picture_frame",
         )) {
+            // Only glass bubbles have the arcs to match.
+            if (!GLASS_BUBBLES) continue
             val qid = res.waId(n, pkg)
             if (qid == 0) continue
-            ViewThemeDispatcher.onId(qid) { v -> roundInnerSurface(v, n) }
+            ViewThemeDispatcher.onId(qid) { v ->
+                // A framed row's media boxes take their clip from the media frame.
+                if (n.startsWith("media_container") && inFramedRow(v)) return@onId
+                roundInnerSurface(v, n)
+            }
         }
 
         runCatching { ensureToolbarDividerHook(app) }
             .onFailure { XposedBridge.log("[$TAG] ensureToolbarDividerHook threw: $it") }
-        runCatching { installBubbleGlass(app) }
-            .onFailure { XposedBridge.log("[$TAG] installBubbleGlass threw: $it") }
+        if (GLASS_BUBBLES) {
+            val bubbleHook = runCatching { installBubbleGlass(app) }
+                .onFailure { XposedBridge.log("[$TAG] installBubbleGlass threw: $it") }
+                .getOrDefault(false)
+            if (!bubbleHook) HookLog.skip("glass/bubbles", "the bubble drawable hook is not in place")
+            // The frame cuts the glass to the media, so it goes in only where the glass hook did.
+            if (MEDIA_FRAME && bubbleHook) {
+                runCatching { installMediaFrame(app) }
+                    .onFailure { XposedBridge.log("[$TAG] installMediaFrame threw: $it") }
+            } else if (MEDIA_FRAME) {
+                HookLog.skip("glass/mediaFrame", "no bubble glass hook to cut")
+            }
+        } else {
+            HookLog.skip("glass/bubbles", "Glass for bubbles is off")
+        }
 
         // WDSButtons rebuild their fill from the variant per style pass and swallow external backgrounds; retint inside their own path.
         runCatching {
@@ -1939,10 +2024,16 @@ object GlassHook {
                 "calling_camera_switch_wds_button", "calling_effects_wds_button",
                 "network_health_btn", "security_btn",
             ).map { app.resources.waId(it, app.packageName) }.filter { it != 0 }.toIntArray()
+            // The Updates page's two outline buttons take the same tint; an accent variant stays WhatsApp's.
+            updatesBtnIds = listOf("explore_more", "create_newsletter")
+                .map { app.resources.waId(it, app.packageName) }.filter { it != 0 }.toIntArray()
+            for (id in updatesBtnIds) ViewThemeDispatcher.onId(id) { v ->
+                if (isOutlineWdsButton(v)) runCatching { tintWdsShape(v.background, chipTint(v)) }
+            }
             val cls = WaIds.clazz(
                 app.classLoader, "com.whatsapp.ui.wds.components.button.WDSButton", "draft button frost",
             )
-            if (cls != null && (draftBtnIds.isNotEmpty() || callBtnIds.isNotEmpty())) {
+            if (cls != null && (draftBtnIds.isNotEmpty() || callBtnIds.isNotEmpty() || updatesBtnIds.isNotEmpty())) {
                 XposedHelpers.findAndHookMethod(
                     cls, "setupBackgroundStyle",
                     ColorStateList::class.java,
@@ -1951,7 +2042,8 @@ object GlassHook {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (!armed) return
                             val v = param.thisObject as? View ?: return
-                            if (v.id == 0 || (v.id !in draftBtnIds && v.id !in callBtnIds)) return
+                            if (v.id == 0 || (v.id !in draftBtnIds && v.id !in callBtnIds && v.id !in updatesBtnIds)) return
+                            if (v.id in updatesBtnIds && !isOutlineWdsButton(v)) return
                             if (runCatching { tintWdsShape(v.background, chipTint(v)) }.getOrDefault(false)) {
                                 logOnce("WDS buttons frosted through the style path")
                             }
@@ -1996,8 +2088,28 @@ object GlassHook {
                 .onFailure { XposedBridge.log("[$TAG] permissions screen threw: $it") }
         }
 
+        // ── Pages that had only the baseline ─────────────────────────────────────────────
+        // Manage groups paints its page and one row with an opaque ripple the wallpaper clearer does not know, which would also bury the card.
+        val manageRootId = res.waId("add_groups_to_parent_group_root", pkg)
+        if (manageRootId != 0) ViewThemeDispatcher.onId(manageRootId) { v -> clearBg(v, "manage groups root") }
+        val manageRowId = res.waId("add_groups_link_existing_groups", pkg)
+        if (manageRowId != 0) ViewThemeDispatcher.onId(manageRowId) { v -> rippleOnly(v, "manage groups row") }
+        // The name and About editors have no list the card path can take, so the field's own block gets the glass; the Activity scopes it, never a dialog's window.
+        for ((n, label) in listOf("set_push_name_scroll" to "name editor", "status_layout" to "about editor")) {
+            val blockId = res.waId(n, pkg)
+            if (blockId == 0) continue
+            ViewThemeDispatcher.onId(blockId) { v ->
+                val a = activityOf(v) ?: return@onId
+                if (!a.javaClass.name.startsWith("com.whatsapp.profile.ui.") || v.rootView !== a.window?.decorView) return@onId
+                // Posted: a pane put into the content frame from a child's attach shifts that frame's own attach loop.
+                v.post { runCatching { injectBlockCard(v, label) }.onFailure { logOnce("$label panel threw: $it") } }
+            }
+        }
+
         if (MEDIA_VIEWER) installMediaViewerGlass(res, pkg)
         runCatching { installComposerGlass(res, pkg) }.onFailure { HookLog.fail("glass/composer", it) }
+        runCatching { GlassVoiceNote.install(app) }.onFailure { HookLog.fail("glass/voiceNote", it) }
+        runCatching { GlassInsetList.install(app.classLoader) }.onFailure { HookLog.fail("glass/insetList", it) }
 
         armed = true
         XposedBridge.log("[$TAG] armed (header=$headerId pagerHolder=$pagerHolderId)")
@@ -2106,12 +2218,24 @@ object GlassHook {
         }
     }
 
+    /** WDSButton's variant getter, looked up once; null when the build has none. */
+    private var wdsVariantGetter: java.lang.reflect.Method? = null
+
+    private var wdsVariantLooked = false
+
     /** True for a WDSButton in its outline variant; WhatsApp's own buttons here are obfuscated subclasses, so the class is matched up the chain. */
     private fun isOutlineWdsButton(v: View): Boolean {
         var c: Class<*>? = v.javaClass
         while (c != null && c.name != WDS_BUTTON) c = c.superclass
         val wds = c ?: return false
-        return runCatching { (wds.getMethod("getVariant").invoke(v) as? Enum<*>)?.name == "OUTLINE" }
+        if (!wdsVariantLooked) {
+            wdsVariantLooked = true
+            wdsVariantGetter = runCatching { wds.getMethod("getVariant") }
+                .onFailure { logOnce("group intro button variant unreadable: $it") }
+                .getOrNull()
+        }
+        val getter = wdsVariantGetter ?: return false
+        return runCatching { (getter.invoke(v) as? Enum<*>)?.name == "OUTLINE" }
             .onFailure { logOnce("group intro button variant unreadable: $it") }
             .getOrDefault(false)
     }
@@ -2145,7 +2269,7 @@ object GlassHook {
 
     private const val KEPT_ACTIVITY = "com.whatsapp.conversation.conversationrow.message.KeptMessagesActivity"
 
-    /** Carded by prefix; status.playback and group.product are named per page, the rest of those packages must stay bare; the dialer has no scroller. */
+    /** Carded by prefix; status.playback, group.product, community.product and the single pages at the end are named, the rest of those packages must stay bare; the dialer has no scroller. */
     private val CARDED_ACTIVITY_PREFIXES = listOf(
         "com.whatsapp.settings.",
         "com.whatsapp.payments.",
@@ -2203,11 +2327,64 @@ object GlassHook {
         "com.whatsapp.privateai.",
         "com.whatsapp.migration.transfer.",
         "com.whatsapp.favorites.",
+        // Named per page: these packages also hold hosts, pickers, sheets and photo viewers that must stay bare.
+        "com.whatsapp.community.product.CommunityHomeActivity",
+        "com.whatsapp.community.product.CommunityMembersActivity",
+        "com.whatsapp.community.product.CommunitySettingsActivity",
+        "com.whatsapp.community.product.ManageGroupsInCommunityActivity",
+        "com.whatsapp.community.product.NewCommunityActivity",
+        "com.whatsapp.community.product.CommunityNUXActivity",
+        "com.whatsapp.newsletter.settings.",
+        "com.whatsapp.newsletter.notification.ui.",
+        "com.whatsapp.newsletter.editcreate.",
+        "com.whatsapp.newsletter.delete.",
+        "com.whatsapp.newsletter.transferownership.",
+        "com.whatsapp.newsletter.updateinsights.",
+        "com.whatsapp.eventsv2.ui.list.EventListActivity",
+        "com.whatsapp.polls.ui.results.PollResultsActivity",
+        "com.whatsapp.polls.ui.edit.PollEditActivity",
+        "com.whatsapp.conversation.scheduledmessages.ScheduledMessagesActivity",
+        "com.whatsapp.stickers.ui.store.StickerStoreActivity",
+        "com.whatsapp.identity.ui.IdentityVerificationActivity",
+        "com.whatsapp.qrcode.ui.contactqr.ContactQrActivity",
+        "com.whatsapp.qrcode.ui.GroupLinkQrActivity",
     )
+
+    /** The live location page is carded by its scroller ids, so naming it in the list above would put a second card behind it. */
+    private const val LIVE_LOCATION_PAGE = "com.whatsapp.location.ui.LiveLocationPrivacy"
+
+    /** The multi-select pickers' page root, resolved at install; every picker of that family inflates it whatever its class is called. */
+    private var pickerContentId = 0
+
+    /** One answer per Activity: its layout is fixed once it has content, and the value never reaches the key. */
+    private val pickerPages = WeakHashMap<Activity, Boolean>()
+
+    /** Never inflates the decor: with none yet there is no answer, and none is kept. */
+    private fun isMultiPicker(a: Activity): Boolean {
+        if (pickerContentId == 0) return false
+        pickerPages[a]?.let { return it }
+        val decor = a.window?.peekDecorView() ?: return false
+        return (decor.findViewById<View>(pickerContentId) != null).also { pickerPages[a] = it }
+    }
+
+    /** Whether this Activity's page takes a card: named in the list or built on the picker layout, never a sheet or one of the two doodle pages. */
+    internal fun isCardedPage(a: Activity): Boolean {
+        val name = a.javaClass.name
+        if (CARDED_ACTIVITY_PREFIXES.none { name.startsWith(it) } && !isMultiPicker(a)) return false
+        val simple = a.javaClass.simpleName
+        // Sheet activities already carry the sheet pane; a card under a sheet is buried work.
+        if (simple.endsWith("BottomSheetActivity") || simple.endsWith("Sheet")) return false
+        // Both draw a full-screen doodle SIBLING under the content; a sibling is invisible to the ancestor walk, so they are named.
+        return simple != "About" && simple != "Licenses"
+    }
+
+    /** Whether glass cards sit behind this Activity's rows by any path: the list above, the picker layout, or the scroller ids registered by owner. */
+    internal fun carriesCard(a: Activity): Boolean = isCardedPage(a) || a.javaClass.name.startsWith(LIVE_LOCATION_PAGE)
 
     /** Draft button ids, resolved at install; the WDSButton hook compares against them per style pass. */
     private var draftBtnIds = IntArray(0)
     private var draftSendBtnIds = IntArray(0)
+    private var updatesBtnIds = IntArray(0)
 
     /** White content for the draft send button; the widget's own path turns it into paint colour and icon filter. */
     private val draftWhiteContent: ColorStateList by lazy {

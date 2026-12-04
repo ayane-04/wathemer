@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -38,6 +39,10 @@ object StoreImages {
             }
         }
     }
+
+    /** [asset]'s verified file, for a picture another view decodes itself; blocks on the network, so off the main thread. */
+    fun file(context: Context, asset: StoreAsset): File? =
+        runCatching { StoreRepository.siteFile(context.applicationContext, StoreConfig.TARGET, http, asset) }.getOrNull()
 
     private fun key(asset: StoreAsset, width: Int): String = "${asset.sha256}/$width"
 

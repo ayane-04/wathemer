@@ -97,7 +97,7 @@ interface PageScope {
 
     fun note(key: Any, content: @Composable () -> Unit)
 
-    /** [settings] are the controls the block holds, so a search result can scroll to it and flash it. */
+    /** [settings] are the controls the block holds, so a search result scrolls to it; the content tints itself from [LocalHighlight]. */
     fun block(key: Any, settings: List<Setting> = emptyList(), content: @Composable () -> Unit)
 
     /** Sticks under the bar once the large title has scrolled away; a second pinned block would push the first off. */

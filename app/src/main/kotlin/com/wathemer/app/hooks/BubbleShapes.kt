@@ -40,6 +40,9 @@ object BubbleShapes {
     private var underGlass = false
     private val glassKinds = arrayOf(GlassKind.NONE, GlassKind.NONE)
 
+    /** True when glass takes a mask pack as its edge: the switch is on and the phone is on Android 13 or later. */
+    @Volatile private var glassMasks = false
+
     private var moduleRes: Resources? = null
     private val pkg = BuildConfig.APPLICATION_ID
 
@@ -97,8 +100,8 @@ object BubbleShapes {
 
     fun install(app: Application, classLoader: ClassLoader) {
         xprefs.reload()
-        // The leaf hooks stand down under glass: nothing arbitrates factory vs leaf hooks, so the glass factory hook owns the drawable.
-        if (xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false)) {
+        // The leaf hooks stand down while glass draws the bubbles: nothing arbitrates factory vs leaf hooks, so the glass factory hook owns the drawable.
+        if (ModulePrefs.glassDrawsBubbles(xprefs)) {
             XposedBridge.log("$TAG: Liquid Glass draws the bubbles; only the packs load, through installUnderGlass")
             HookLog.skip("install/BubbleShapes", "Liquid Glass draws the bubbles; packs load through installUnderGlass")
             return
@@ -147,6 +150,7 @@ object BubbleShapes {
 
     /** Under glass this hook draws nothing; it loads the packs, pads the text and answers [glassKind]. */
     fun installUnderGlass(app: Application, classLoader: ClassLoader, masks: Boolean): Boolean {
+        glassMasks = masks
         xprefs.reload()
         incomingStyle = xprefs.getInt(Prefs.BUBBLE_STYLE_INCOMING, 0)
         outgoingStyle = xprefs.getInt(Prefs.BUBBLE_STYLE_OUTGOING, 0)
@@ -168,6 +172,9 @@ object BubbleShapes {
         return true
     }
 
+    /** Loads the pack resources when the main look has no shape; a chat theme may still name one. */
+    fun ensureModuleResources(app: Application): Boolean = moduleRes != null || loadModuleResources(app)
+
     /** Our own resources inside WhatsApp's process. */
     private fun loadModuleResources(app: Application): Boolean {
         moduleRes = runCatching {
@@ -180,16 +187,19 @@ object BubbleShapes {
     }
 
     /** A side with a pack is colour art or a mask; a mask counts only while the glass switch wants it, on API 33 or later. */
-    private fun classify(styleValue: Int, dir: Int, masks: Boolean): GlassKind {
+    private fun classify(styleValue: Int, dir: Int, masks: Boolean, writePad: Boolean = true): GlassKind {
         if (styleValue == 0) return GlassKind.NONE
         val name = assetName(styleValue, dir, ext = false) ?: return GlassKind.NONE
-        if (loadBase(styleValue, dir, ext = false) == null) return GlassKind.NONE
+        if (loadBase(styleValue, dir, ext = false, writePad = writePad) == null) return GlassKind.NONE
         return when {
             isColourArtwork(name) -> GlassKind.ART
             masks -> GlassKind.MASK
             else -> GlassKind.NONE
         }
     }
+
+    /** What glass draws for a chat's own pack on a side; the main look's padding is left alone. */
+    fun chatGlassKind(style: Int, dir: Int): GlassKind = classify(style, dir, glassMasks, writePad = false)
 
     /** The side's kind under glass; centred rows belong to neither party. */
     fun glassKind(dir: Int): GlassKind = when (BubbleSide.of(dir)) {
@@ -203,6 +213,58 @@ object BubbleShapes {
         val style = styleFor(dir)
         if (style == 0) return null
         return loadBase(style, dir, ext)?.constantState?.newDrawable()?.mutate()
+    }
+
+    /** The same for a chat's own pack, which never writes the main look's padding. */
+    fun packCopy(style: Int, dir: Int, ext: Boolean): Drawable? =
+        loadBase(style, dir, ext, writePad = false)?.constantState?.newDrawable()?.mutate()
+
+    /** What the main look puts on a side: nothing, a mask that wants a tint, or colour art that wants none. */
+    fun mainKind(dir: Int): GlassKind {
+        val style = styleFor(dir)
+        if (style == 0) return GlassKind.NONE
+        val name = assetName(style, dir, ext = false) ?: return GlassKind.NONE
+        return if (isColourArtwork(name)) GlassKind.ART else GlassKind.MASK
+    }
+
+    /** Filters for the masks a chat theme tints, one per colour, so a bind allocates none. */
+    private val chatFilters = ConcurrentHashMap<Int, PorterDuffColorFilter>()
+
+    /** The tint a mask side gets when no bubble colour is set: WhatsApp's own dark one. */
+    fun maskFilter(dir: Int): PorterDuffColorFilter = filterOf(if (dir == 3) STOCK_DARK_OUTGOING else STOCK_DARK_INCOMING)
+
+    private fun filterOf(color: Int): PorterDuffColorFilter =
+        chatFilters.getOrPut(color) { PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN) }
+
+    /** A chat theme's pack for a side: a fresh copy, tinted by [tint] when it is a mask; null when the pack cannot load. */
+    fun chatShaped(style: Int, dir: Int, ext: Boolean, tint: Int): Drawable? {
+        val base = loadBase(style, dir, ext, writePad = false) ?: return null
+        val shaped = base.constantState?.newDrawable()?.mutate() ?: return null
+        val name = assetName(style, dir, ext) ?: return null
+        if (!isColourArtwork(name)) shaped.colorFilter = if (tint != 0) filterOf(tint) else maskFilter(dir)
+        return shaped
+    }
+
+    /** The text inset the pack asks for on a side, kept per pack so chats with different packs never share one. */
+    private val chatInsets = ConcurrentHashMap<String, Rect>()
+
+    /** Loads one side of a chat's pack in both variants with its colour verdict and inset, so the first rows decode nothing; safe off the UI thread. */
+    fun prewarmChat(style: Int, dir: Int) {
+        for (ext in booleanArrayOf(false, true)) {
+            loadBase(style, dir, ext, writePad = false)
+            assetName(style, dir, ext)?.let { isColourArtwork(it) }
+        }
+        chatInset(style, dir)
+    }
+
+    /** A chat theme's pack inset, or null when the pack asks for none. */
+    fun chatInset(style: Int, dir: Int): Rect? {
+        val name = assetName(style, dir, ext = false) ?: return null
+        val pad = chatInsets[name] ?: run {
+            val base = loadBase(style, dir, ext = false, writePad = false) ?: return null
+            Rect().also { base.getPadding(it); chatInsets.putIfAbsent(name, it) }
+        }
+        return if (pad.left == 0 && pad.top == 0 && pad.right == 0 && pad.bottom == 0) null else pad
     }
 
     /** Populate both caches for one side's tailed and tail-less variants; the reason is at the calls in [install]. */
@@ -262,9 +324,9 @@ object BubbleShapes {
         XposedBridge.hookMethod(inset, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
                 val dir = p.args.getOrNull(0) as? Int ?: return
-                // Under glass a side pads only when the glass hook draws its pack.
+                // Under glass a side pads only when the glass hook draws its pack, and a chat with a pack of its own pads for that.
                 if (underGlass) {
-                    if (glassKind(dir) == GlassKind.NONE) return
+                    if (glassKind(dir) == GlassKind.NONE || ChatBubbles.ownsSide(p.thisObject, dir)) return
                 } else if (styleFor(dir) == 0) {
                     return
                 }
@@ -304,8 +366,8 @@ object BubbleShapes {
 
     private fun tintFor(dir: Int): Int = if (dir == 3) outgoingTint else incomingTint
 
-    /** Cached shared bases: callers must newDrawable().mutate() before a filter. Padding sampled from non-ext only. */
-    private fun loadBase(styleValue: Int, dir: Int, ext: Boolean): Drawable? {
+    /** Cached shared bases: copy and mutate() before a filter. Padding comes from non-ext loads, unless [writePad] is off. */
+    private fun loadBase(styleValue: Int, dir: Int, ext: Boolean, writePad: Boolean = true): Drawable? {
         val res = moduleRes ?: return null
         val name = assetName(styleValue, dir, ext) ?: run {
             // A removed style leaves a stale index; the once-only set keeps it from logging per row.
@@ -336,7 +398,7 @@ object BubbleShapes {
             }
             baseCache.putIfAbsent(name, loaded) ?: loaded
         }
-        if (!ext) base.getPadding(if (dir == 3) padOutgoing else padIncoming)
+        if (!ext && writePad) base.getPadding(if (dir == 3) padOutgoing else padIncoming)
         return base
     }
 }

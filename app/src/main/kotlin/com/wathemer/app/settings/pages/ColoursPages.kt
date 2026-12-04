@@ -140,6 +140,7 @@ fun ColoursPage() {
         block("presets", PresetSettings) {
             PresetTiles(PresetTileList, detectPresetName(core.primary, core.background, core.text)) { applyPreset(PRESETS[it], host, core) }
         }
+        group { pageRow(Screen.ColoursPhoto) }
         heading("Colours")
         group {
             coreRow(Setting.COLOURS_ACCENT, { core.primary }) { core.primary = it; prefs.primary = it }

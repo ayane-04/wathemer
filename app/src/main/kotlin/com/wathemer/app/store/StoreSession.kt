@@ -7,8 +7,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import com.wathemer.app.settings.prefs.Prefs
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,23 +36,35 @@ object StoreSession {
     sealed interface Download {
         data class Running(val received: Long, val size: Long) : Download
         /** Waits here until the screen has said what happened. */
-        data class Finished(val theme: StoreTheme, val result: StoreInstall.Result) : Download
+        data class Finished(val item: StoreItem, val result: StoreInstall.Result) : Download
     }
 
     // Process-wide, so leaving the screen and coming back finds the list and the downloads where they were.
     val view = mutableStateOf(View(null, Status.Idle))
+
+    /** By StoreItem.key, kind and id, so two kinds can share an id. */
     val downloads = mutableStateMapOf<String, Download>()
 
     private val jobs = ConcurrentHashMap<String, StoreJob>()
     private val shas = ConcurrentHashMap<String, String>()
-    private val paused = ConcurrentHashMap<String, StoreTheme>()
+    // Downloads the system cut off, by key; the caller's Prefs is not kept, so no screen outlives its download.
+    private val paused = ConcurrentHashMap<String, StoreItem>()
     private val main = Handler(Looper.getMainLooper())
     private val checking = AtomicBoolean(false)
     private val loading = AtomicBoolean(false)
     private val watching = AtomicInteger(0)
     private val tidied = AtomicBoolean(false)
     private val worker = Executors.newCachedThreadPool { r -> Thread(r, "wathemer-store") }
-    private val http by lazy { StoreConfig.http() }
+    private val realHttp by lazy { StoreConfig.http() }
+    @Volatile
+    private var testHttp: StoreHttp? = null
+    private val http: StoreHttp get() = testHttp ?: realHttp
+
+    /** Sends every request through [client] until called with null; for checks that run against a local server. */
+    @VisibleForTesting
+    internal fun useHttp(client: StoreHttp?) {
+        testHttp = client
+    }
 
     /** The screen came up: the cached list at once, then the site when that list is stale or missing. */
     fun open(context: Context) {
@@ -96,46 +110,52 @@ object StoreSession {
         }
     }
 
-    /** Get or Update; a second tap while one runs does nothing. */
-    fun get(context: Context, theme: StoreTheme) {
+    /** Get or Update; a second tap while one runs does nothing. [prefs] is only for the kind whose install writes a setting. */
+    fun get(context: Context, item: StoreItem, prefs: Prefs) {
         val app = context.applicationContext
+        val key = item.key
         val job = StoreJob()
-        if (jobs.putIfAbsent(theme.id, job) != null) return
+        if (jobs.putIfAbsent(key, job) != null) return
         // Two entries with the very same file would share one part on disk.
-        if (shas.putIfAbsent(theme.fileSha256, theme.id) != null) {
-            jobs.remove(theme.id)
+        if (shas.putIfAbsent(item.fileSha256, key) != null) {
+            jobs.remove(key)
             return
         }
-        paused.remove(theme.id)
-        downloads[theme.id] = Download.Running(0L, theme.fileSize)
+        paused.remove(key)
+        downloads[key] = Download.Running(0L, item.fileSize)
         worker.execute {
             var shownAt = 0L
             var shownPercent = -1
+            val progress = { received: Long ->
+                val percent = (received * 100 / item.fileSize).toInt()
+                val now = SystemClock.uptimeMillis()
+                // Each percent at most, and no more than four times a second: a tick redraws one tile, not the grid.
+                if (percent != shownPercent && now - shownAt >= 250) {
+                    shownPercent = percent
+                    shownAt = now
+                    main.post { if (jobs[key] === job) downloads[key] = Download.Running(received, item.fileSize) }
+                }
+            }
             val result = runCatching {
-                StoreInstall.get(app, theme, http, job) { received ->
-                    val percent = (received * 100 / theme.fileSize).toInt()
-                    val now = SystemClock.uptimeMillis()
-                    // Each percent at most, and no more than four times a second: a tick redraws one tile, not the grid.
-                    if (percent != shownPercent && now - shownAt >= 250) {
-                        shownPercent = percent
-                        shownAt = now
-                        main.post { if (jobs[theme.id] === job) downloads[theme.id] = Download.Running(received, theme.fileSize) }
-                    }
+                when (item) {
+                    is StoreTheme -> StoreInstall.get(app, item, http, job, progress)
+                    is StorePack -> StorePackInstall.get(app, prefs, item, http, job, progress)
+                    is StoreWallpaper -> StoreInstall.getWallpaper(app, item, http, job, progress)
                 }
             }.getOrElse { StoreInstall.Result.Failed(it.javaClass.simpleName) }
-            main.post { finish(app, theme, job, result) }
+            main.post { finish(app, item, job, result) }
         }
     }
 
     // On the worker, never the main thread: closing a connection is socket work too.
-    fun cancel(id: String) {
-        val job = jobs[id] ?: return
+    fun cancel(key: String) {
+        val job = jobs[key] ?: return
         worker.execute { job.cancel() }
     }
 
-    /** The screen has shown what happened to [id]. */
-    fun consume(id: String) {
-        if (downloads[id] is Download.Finished) downloads.remove(id)
+    /** The screen has shown what happened to [key]. */
+    fun consume(key: String) {
+        if (downloads[key] is Download.Finished) downloads.remove(key)
     }
 
     /** Counts the store screens on display; a result nobody is there to see becomes a toast. */
@@ -143,38 +163,45 @@ object StoreSession {
         if (on) watching.incrementAndGet() else watching.decrementAndGet()
     }
 
-    /** Back in the app: downloads the system cut off while it was away pick up where they stopped. */
-    fun resumePaused(context: Context) {
-        for (theme in paused.values) get(context, theme)
+    /** Back in the app: downloads the system cut off while it was away pick up where they stopped, with the live [prefs]. */
+    fun resumePaused(context: Context, prefs: Prefs) {
+        for (item in paused.values.toList()) get(context, item, prefs)
     }
 
     /** What to tell the user about [result], on the store screen or, when [onScreen] is false, in a toast; null for nothing. */
-    fun messageFor(theme: StoreTheme, result: StoreInstall.Result, onScreen: Boolean): String? = when (result) {
-        is StoreInstall.Result.Added -> "${theme.name} added to your themes."
-        StoreInstall.Result.AlreadySaved -> "${theme.name} is already in your themes."
-        StoreInstall.Result.NeedsNewerApp -> "${theme.name} needs a newer WaThemer."
-        StoreInstall.Result.NoSpace -> "Not enough free space for ${theme.name}."
-        StoreInstall.Result.Missing -> "${theme.name} is no longer in the store."
+    fun messageFor(item: StoreItem, result: StoreInstall.Result, onScreen: Boolean): String? = when (result) {
+        is StoreInstall.Result.Added -> "${item.name} added to your themes."
+        is StoreInstall.Result.PackAdded -> if (result.replaced) "${item.name} updated." else "${item.name} added to your icon packs."
+        is StoreInstall.Result.WallpaperSaved -> if (result.replaced) "${item.name} updated." else "${item.name} saved."
+        StoreInstall.Result.AlreadySaved -> when (item.kind) {
+            StoreKind.THEME -> "${item.name} is already in your themes."
+            StoreKind.PACK -> "${item.name} is already in your icon packs."
+            StoreKind.WALLPAPER -> "${item.name} is already saved."
+        }
+        StoreInstall.Result.NeedsNewerApp -> "${item.name} needs a newer WaThemer."
+        StoreInstall.Result.NoSpace -> "Not enough free space for ${item.name}."
+        StoreInstall.Result.Missing -> "${item.name} is no longer in the store."
         is StoreInstall.Result.Busy -> "Store busy. Try again in a few minutes."
         StoreInstall.Result.Interrupted ->
             if (onScreen) "Download stopped. Tap Get to resume."
-            else "${theme.name}: download paused, resumes when you're back."
+            else "${item.name}: download paused, resumes when you're back."
         StoreInstall.Result.Cancelled -> null
         is StoreInstall.Result.Refused -> result.reason
-        is StoreInstall.Result.Failed -> "Couldn't download ${theme.name}."
+        is StoreInstall.Result.Failed -> "Couldn't download ${item.name}."
     }
 
-    private fun finish(app: Context, theme: StoreTheme, job: StoreJob, result: StoreInstall.Result) {
-        if (jobs[theme.id] !== job) return
-        jobs.remove(theme.id)
-        shas.remove(theme.fileSha256)
-        if (result is StoreInstall.Result.Interrupted) paused[theme.id] = theme
-        if (result is StoreInstall.Result.Failed) Log.w(TAG, "get ${theme.id} v${theme.version}: ${result.reason}")
+    private fun finish(app: Context, item: StoreItem, job: StoreJob, result: StoreInstall.Result) {
+        val key = item.key
+        if (jobs[key] !== job) return
+        jobs.remove(key)
+        shas.remove(item.fileSha256)
+        if (result is StoreInstall.Result.Interrupted) paused[key] = item
+        if (result is StoreInstall.Result.Failed) Log.w(TAG, "get $key v${item.version}: ${result.reason}")
         if (watching.get() > 0) {
-            downloads[theme.id] = Download.Finished(theme, result)
+            downloads[key] = Download.Finished(item, result)
         } else {
-            downloads.remove(theme.id)
-            messageFor(theme, result, onScreen = false)?.let { Toast.makeText(app, it, Toast.LENGTH_SHORT).show() }
+            downloads.remove(key)
+            messageFor(item, result, onScreen = false)?.let { Toast.makeText(app, it, Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -182,7 +209,7 @@ object StoreSession {
     private fun tidyOnce(app: Context) {
         val index = view.value.loaded?.index ?: return
         if (!tidied.compareAndSet(false, true)) return
-        val busy = index.themes.filter { it.id in jobs.keys }.mapTo(HashSet()) { it.fileSha256 }
+        val busy = index.items.filter { it.key in jobs.keys }.mapTo(HashSet()) { it.fileSha256 }
         worker.execute {
             runCatching { StoreFiles.tidy(app, index, busy, System.currentTimeMillis()) }
                 .onFailure { Log.w(TAG, "tidy failed: $it") }

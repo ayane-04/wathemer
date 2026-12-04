@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.ColorSeeds
+import com.wathemer.app.util.IconPacks
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -16,6 +17,8 @@ object ThemeLibrary {
 
     private const val TAG = "WaThemer.Themes"
     private const val UNDO_FILE = "undo_theme.wathemer"
+    // Shared by every apply that keeps the person's own look as the undo copy.
+    private const val APPLIED_MARKER = "photo_theme_applied"
     private const val KEEP_SHARED = 5
 
     /** [stamp] is the filename, one past the highest slot present, so a new slot always sorts newest. Deleting the top one frees its number, which nothing keys on. */
@@ -175,7 +178,7 @@ object ThemeLibrary {
 
     fun undoFile(context: Context): File = File(context.filesDir, UNDO_FILE)
 
-    /** The theme that was in place before the last apply, or null when there is nothing to go back to. */
+    /** The look to go back to, or null when there is nothing; a chain of own-look applies leaves the look from before the first. */
     fun undoable(context: Context): ThemeDoc? =
         undoFile(context).takeIf { it.canRead() }?.let { ThemeFile.peek(it) }
 
@@ -183,27 +186,97 @@ object ThemeLibrary {
         synchronized(lock) { undoFile(context).delete() }
     }
 
+    /** Names the look a document holds, ignoring its name, date and version, so an untouched phone reads the same twice. */
+    fun docStamp(doc: ThemeDoc): String = doc.copy(name = "", createdAt = 0L, appVersion = "").toString().hashCode().toString()
+
+    /** Names the wallpaper file the phone holds: its path, size and time. */
+    private fun fileStamp(prefs: Prefs): String {
+        val picture = prefs.wallpaperPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        return picture?.path + "|" + picture?.length() + "|" + picture?.lastModified()
+    }
+
+    /** Names what the phone holds of a look: the settings a theme carries, then the wallpaper file. */
+    fun lookStamp(prefs: Prefs): String = docStamp(capture(prefs, "", false)) + "|" + fileStamp(prefs)
+
+    private fun markerFile(context: Context): File = File(context.filesDir, APPLIED_MARKER)
+
+    private fun markerText(context: Context): String? = runCatching { markerFile(context).readText() }.getOrNull()
+
+    /** True while the phone holds the look the last marked apply left and the undo copy reads, so it still has the person's own. */
+    fun holdsAppliedLook(context: Context, prefs: Prefs): Boolean =
+        undoable(context) != null && markerText(context) == lookStamp(prefs)
+
+    /** True while the wallpaper file is the last marked apply's and the undo copy reads, so it still has the person's picture. */
+    fun holdsAppliedWallpaper(context: Context, prefs: Prefs): Boolean =
+        undoable(context) != null && markerText(context)?.substringAfter('|', "") == fileStamp(prefs)
+
+    // Records the look an apply left, for the two checks above at the next one.
+    private fun markAppliedLook(context: Context, prefs: Prefs) {
+        runCatching { markerFile(context).writeText(lookStamp(prefs)) }
+    }
+
+    private fun writeUndo(context: Context, prefs: Prefs, name: String): Boolean {
+        val source = wallpaperSource(context, prefs)
+        val before = capture(prefs, "Before $name", source != null, keepPack = true)
+        if (!writeTo(undoFile(context), before, source, fontSource(context, prefs))) return false
+        // A new copy is not the one the marker speaks of; an apply that chains marks again when it is done.
+        markerFile(context).delete()
+        return true
+    }
+
     // ── Apply ─────────────────────────────────────────────────────────────
 
-    /** Apply a theme file. No setting is written until the whole archive has been read and the wallpaper is on disk. */
-    fun apply(context: Context, prefs: Prefs, file: File, keepUndo: Boolean): Outcome =
-        synchronized(lock) { applyLocked(context, prefs, file, keepUndo) }
+    /** How a wallpaper apply ended; [NotWritten] means the picture is already replaced and the settings are not. */
+    sealed interface WallpaperApply {
+        class Done(val path: String) : WallpaperApply
+        data object NotBackedUp : WallpaperApply
+        data object NotSaved : WallpaperApply
+        data object NotWritten : WallpaperApply
+    }
 
-    private fun applyLocked(context: Context, prefs: Prefs, file: File, keepUndo: Boolean): Outcome {
+    /** Backs up the look, puts [picture] in place and sets path, switch and [dim] in one commit, all under the library's lock. */
+    fun applyWallpaper(context: Context, prefs: Prefs, name: String, picture: File, dim: Int): WallpaperApply =
+        synchronized(lock) { applyWallpaperLocked(context, prefs, name, picture, dim) }
+
+    private fun applyWallpaperLocked(context: Context, prefs: Prefs, name: String, picture: File, dim: Int): WallpaperApply {
+        // The undo copy keeps the person's own picture while the wallpaper file is still the one the last apply wrote.
+        if (!holdsAppliedWallpaper(context, prefs) && !writeUndo(context, prefs, name)) return WallpaperApply.NotBackedUp
+        val dest = WallpaperAsset.persist(context) { picture.inputStream() } ?: return WallpaperApply.NotSaved
+        val written = runCatching { prefs.applyWallpaperWrite(dest.absolutePath, dim) }
+            .onFailure { Log.w(TAG, "wallpaper settings write failed: $it") }.getOrDefault(false)
+        // Marked even when the settings are refused: the picture is new, and the undo copy still holds the old one.
+        markAppliedLook(context, prefs)
+        return if (written) WallpaperApply.Done(dest.absolutePath) else WallpaperApply.NotWritten
+    }
+
+    /** Apply a theme file. No setting is written until the whole archive has been read and the wallpaper is on disk. */
+    fun apply(context: Context, prefs: Prefs, file: File, keepUndo: Boolean, ownLook: Boolean = false): Outcome =
+        synchronized(lock) { applyLocked(context, prefs, file, keepUndo, ownLook) }
+
+    private fun applyLocked(context: Context, prefs: Prefs, file: File, keepUndo: Boolean, ownLook: Boolean): Outcome {
         val stage = File(context.cacheDir, "theme_apply.png")
         val loaded = runCatching { ThemeFile.load(file.inputStream(), stage) }.getOrNull()
             ?: run { stage.delete(); return Outcome.Failed("Couldn't open that theme file.") }
         val ok = loaded as? ThemeFile.Load.Ok
             ?: return Outcome.Failed((loaded as ThemeFile.Load.Failed).reason)
+        // Only the undo copy's own file may give a pack back; a copy of it elsewhere is any other theme.
+        val restoring = runCatching { file.canonicalFile == undoFile(context).canonicalFile }.getOrDefault(false)
         // The staged font is copied into the library or dropped; either way it never outlives this call.
         try {
-            return applyLoaded(context, prefs, ok, keepUndo)
+            return applyLoaded(context, prefs, ok, keepUndo, restoring, ownLook)
         } finally {
             ok.font?.delete()
         }
     }
 
-    private fun applyLoaded(context: Context, prefs: Prefs, ok: ThemeFile.Load.Ok, keepUndo: Boolean): Outcome {
+    private fun applyLoaded(
+        context: Context,
+        prefs: Prefs,
+        ok: ThemeFile.Load.Ok,
+        keepUndo: Boolean,
+        restoring: Boolean,
+        ownLook: Boolean,
+    ): Outcome {
         val doc = ok.doc
         val image = ok.wallpaper
         // Asked before anything is touched: the public copy WhatsApp reads cannot be written without it.
@@ -213,12 +286,11 @@ object ThemeLibrary {
         }
         val problems = ok.problems.toMutableList()
 
-        if (keepUndo) {
-            val source = wallpaperSource(context, prefs)
-            val before = capture(prefs, "Before ${doc.name}", source != null)
-            if (!writeTo(undoFile(context), before, source, fontSource(context, prefs))) {
-                problems += "Couldn't back up your current look, so this can't be undone."
-            }
+        // The person's own look stays the copy while the phone holds what the last such apply left; this apply marks its own.
+        var undoKept = true
+        if (keepUndo && !(ownLook && holdsAppliedLook(context, prefs))) {
+            undoKept = writeUndo(context, prefs, doc.name)
+            if (!undoKept) problems += "Couldn't back up your current look, so this can't be undone."
         }
 
         // Bytes first, then the pref that points at them, or a failed copy leaves the store aimed at nothing.
@@ -232,13 +304,16 @@ object ThemeLibrary {
         val clear = ArrayList<String>()
         val values = HashMap<String, Any>()
 
-        planInto(doc, prefs, wallpaperPath, clear, values, problems)
+        planInto(doc, prefs, wallpaperPath, clear, values, problems, restoring)
 
         doc.font?.let { f -> applyFont(context, prefs, f, ok.font, clear, values, problems) }
 
         if (!prefs.applyThemeWrite(clear, values)) {
+            // Marked even when refused, so the retry keeps the copy this run made.
+            if (ownLook && keepUndo && undoKept) markAppliedLook(context, prefs)
             return Outcome.Failed("Couldn't save your settings (LSPosed didn't take the change).")
         }
+        if (ownLook && keepUndo && undoKept) markAppliedLook(context, prefs)
         Log.i(TAG, "applied '${doc.name}': ${values.size} keys, ${problems.size} problem(s)")
         return Outcome.Applied(doc.name, problems.distinct())
     }
@@ -251,6 +326,7 @@ object ThemeLibrary {
         clear: MutableList<String>,
         values: MutableMap<String, Any>,
         problems: MutableList<String>,
+        restoring: Boolean = false,
     ) {
         doc.colors?.let { colors ->
             // Clear then set in one commit: a colour the theme does not carry has to go, or two themes mix.
@@ -266,6 +342,14 @@ object ThemeLibrary {
         }
 
         for ((key, on) in doc.flags) values[key] = on
+
+        // A pack imported on this phone is used, any other gives WhatsApp's own; the undo copy restores whatever was chosen.
+        doc.icons?.let { i ->
+            val taken = if (restoring) i.pack else IconPacks.resolve(i.pack, IconPacks.parseImported(prefs.iconPacks).map { it.id })
+            if (taken.isNotBlank()) values[Prefs.KEY_ICON_PACK] = taken else clear += Prefs.KEY_ICON_PACK
+            clear += Prefs.KEY_IOS_ICON_PACK
+            if (taken.isBlank() && i.pack.isNotBlank()) problems += "The theme's icon pack isn't on this phone; using WhatsApp's own icons."
+        }
 
         doc.bubbles?.let { b ->
             values[Prefs.BUBBLE_STYLE_INCOMING] = resolveShape(b.incoming, problems)
@@ -329,6 +413,7 @@ object ThemeLibrary {
             values[Prefs.KEY_GLASS_BRIGHT_CAP] = g.brightCap
             values[Prefs.KEY_GLASS_IMMERSIVE_NAV] = g.immersiveNav
             values[Prefs.KEY_GLASS_IOS_STYLE] = g.iosStyle
+            values[Prefs.KEY_GLASS_BUBBLES] = g.glassBubbles
         }
     }
 
@@ -379,7 +464,7 @@ object ThemeLibrary {
     // ── Capture ───────────────────────────────────────────────────────────
 
     /** Read the store into a theme. Only colours that are set travel: an unset global must not arm the substitution on someone else's phone. */
-    fun capture(prefs: Prefs, name: String, hasWallpaper: Boolean): ThemeDoc {
+    fun capture(prefs: Prefs, name: String, hasWallpaper: Boolean, keepPack: Boolean = false): ThemeDoc {
         val colors = LinkedHashMap<String, Int>()
         for (key in Prefs.THEME_COLOR_KEYS) {
             if (!prefs.isSet(key)) continue
@@ -390,7 +475,6 @@ object ThemeLibrary {
         // Built from the key list rather than by hand, so a flag added there cannot be left out of an export.
         val flags = Prefs.THEME_FLAG_KEYS.associateWith { key ->
             when (key) {
-                Prefs.KEY_IOS_ICON_PACK -> prefs.iosIconPack
                 Prefs.KEY_CHATLIST_DIVIDER -> prefs.chatListDivider
                 Prefs.KEY_EFFECT_SNOW -> prefs.effectSnow
                 Prefs.KEY_SYSTEM_BARS_ENABLED -> prefs.systemBarsEnabled
@@ -398,6 +482,13 @@ object ThemeLibrary {
                 Prefs.KEY_FONT_MAP_MONOSPACE -> prefs.fontMapMonospace
                 else -> { Log.w(TAG, "capture: no reader for flag $key"); false }
             }
+        }
+        // A pack stays on this phone, so a theme says Default or nothing about icons; the undo copy alone names the pack.
+        val chosen = prefs.iconPack
+        val icons = when {
+            chosen.isEmpty() -> ThemeIcons("")
+            keepPack -> ThemeIcons(chosen)
+            else -> null
         }
         val choice = prefs.customFont
         val font = when {
@@ -421,6 +512,7 @@ object ThemeLibrary {
                 outgoing = BubbleStyles.assetPrefix(prefs.getOverride(Prefs.BUBBLE_STYLE_OUTGOING)),
             ),
             ticks = ThemeTicks(style = TickStyles.assetPrefix(prefs.getOverride(Prefs.TICK_STYLE))),
+            icons = icons,
             flags = flags,
             font = font,
             // The whole look travels, so an untouched slider exports its default and the switch its state.
@@ -454,6 +546,7 @@ object ThemeLibrary {
                 brightCap = prefs.glassBrightCap,
                 immersiveNav = prefs.glassImmersiveNav,
                 iosStyle = prefs.glassIosStyle,
+                glassBubbles = prefs.glassBubbles,
                 enabled = prefs.glassEnabled,
             ),
         )
@@ -500,15 +593,23 @@ object ThemeLibrary {
         return context.resources.getIdentifier("${id}_regular", "font", context.packageName) != 0
     }
 
-    /** Stage through a .part so a half-written slot is never left where the list will read it. */
+    /** Stage through a .part so a half-written file is never read, and keep the old file until the new one is in place. */
     private fun writeTo(dest: File, doc: ThemeDoc, wallpaper: File?, font: File?): Boolean {
         dest.parentFile?.mkdirs()
         val part = File(dest.parentFile, "${dest.name}.part")
         val ok = runCatching { FileOutputStream(part).use { ThemeFile.write(it, doc, wallpaper, font) } }
             .getOrDefault(false)
         if (!ok) { part.delete(); return false }
-        dest.delete()
-        if (!part.renameTo(dest)) { part.delete(); return false }
+        val aside = File(dest.parentFile, "${dest.name}.bak")
+        aside.delete()
+        val moved = dest.exists() && dest.renameTo(aside)
+        if (dest.exists() && !moved) { part.delete(); return false }
+        if (!part.renameTo(dest)) {
+            part.delete()
+            if (moved) aside.renameTo(dest)
+            return false
+        }
+        aside.delete()
         return true
     }
 

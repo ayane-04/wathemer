@@ -37,9 +37,9 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /** The radius is the optics ceiling (the lensing band clamps to it); a fraction so big surfaces are not starved. */
-private const val PANEL_RADIUS_FRACTION = 0.22f
+internal const val PANEL_RADIUS_FRACTION = 0.22f
 
-private const val PANEL_RADIUS_MAX_DP = 48f
+internal const val PANEL_RADIUS_MAX_DP = 48f
 
 /** Panels stack over content that already carries a pane, so their own blur composes with it. */
 private const val PANEL_BLUR_SCALE = 0.7f
@@ -68,7 +68,7 @@ internal var menuTitleId = 0
 /** The message long-press menu's rows carry neither of the two above. */
 internal var menuSelRowId = 0
 
-private val panelGlassTag = tagKey("wathemer-panel-glass")
+internal val panelGlassTag = tagKey("wathemer-panel-glass")
 
 private val panelSweepTag = tagKey("wathemer-panel-sweep")
 
@@ -186,6 +186,8 @@ private val panelScratchRect = Rect()
 private fun syncPanelGlass(panel: View) {
     val glass = panel.getTag(panelGlassTag) as? GlassView ?: return
     val host = glass.parent as? ViewGroup ?: return
+    // The chat's attach sheet is a card inside its panel's box and writes its own pane.
+    if (GlassAttachSheet.sync(panel, glass, host)) return
     val want = if (paneShouldShow(panel)) View.VISIBLE else View.GONE
     if (glass.visibility != want) glass.visibility = want
     if (want != View.VISIBLE) return

@@ -3,7 +3,6 @@
 package com.wathemer.app.hooks
 
 import android.app.Application
-import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Canvas
@@ -17,8 +16,9 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
-import android.graphics.drawable.StateListDrawable
+import android.util.SparseArray
 import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewParent
@@ -26,14 +26,18 @@ import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
-import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.dispatch.TextColorDispatcher
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.GlassHook
 import com.wathemer.app.hooks.glass.activityOf
 import com.wathemer.app.hooks.glass.armed
 import com.wathemer.app.hooks.glass.insideId
+import com.wathemer.app.hooks.glass.tagKey
 import com.wathemer.app.hooks.glass.watchActionBar
+import com.wathemer.app.hooks.icons.IconPack
+import com.wathemer.app.hooks.icons.IconPackRuntime
+import com.wathemer.app.hooks.icons.YouTab
+import com.wathemer.app.hooks.icons.isCoverageGlyph
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.prefs.Prefs
 import de.robv.android.xposed.XC_MethodHook
@@ -146,10 +150,9 @@ object HomeActivityHook {
         hookText("navigation_bar_item_large_label_view", tabActiveLbl, pkg, res)
         hookText("navigation_bar_item_small_label_view", tabInactiveLbl, pkg, res)
 
-        // iOS icon pack swaps tab glyphs; itemIconTint still colours them, so colour theming composes.
-        if (xprefs.getBoolean(Prefs.KEY_IOS_ICON_PACK, false)) {
-            installNavbarCustomIcons(app)
-        }
+        // The pack swaps tab glyphs; itemIconTint still colours a template, and a colour glyph keeps its own colours.
+        val pack = IconPackRuntime.pack(app)
+        if (pack != null) installNavbarCustomIcons(app, pack)
 
         // ─── Wallpaper-aware tab/shell containers ─────────────────────
         // These shells attach after the one-shot shell-clear (lazy fragments), so per-id hooks clear them on every attach.
@@ -158,8 +161,8 @@ object HomeActivityHook {
         hookBgWallpaperAware("community_fragment", 0, wallpaperEnabled, pkg, res)
         hookBgWallpaperAware("calls_recyclerView", 0, wallpaperEnabled, pkg, res)
 
-        // Home window only; a foreground, because it survives row recycling.
-        if (xprefs.getBoolean(Prefs.KEY_CHATLIST_DIVIDER, false)) {
+        // Home window only; a foreground, because it survives row recycling. Tiles are their own separation.
+        if (xprefs.getBoolean(Prefs.KEY_CHATLIST_DIVIDER, false) && !com.wathemer.app.hooks.screens.ChatsListScreen.tilesOn) {
             val dividerRowId = res.waId("contact_row_container", pkg)
             val dividerHeaderId = res.waId("header", pkg)
             if (dividerRowId != 0) {
@@ -175,23 +178,32 @@ object HomeActivityHook {
 
         // ─── Toolbar (header): activity-scoped bg + parent walk + icon walker ──
         // One id covers every toolbar screen, branched per activity below; wallpaperEnabled is in the gate so the watcher arms without overrides.
-        if (toolbarBg != 0 || toolbarIcons != 0 || chatToolbarBg != 0 || chatToolbarIcons != 0 || wallpaperEnabled) {
+        if (toolbarBg != 0 || toolbarIcons != 0 || chatToolbarBg != 0 || chatToolbarIcons != 0 || wallpaperEnabled || ChatThemes.enabled) {
             val overflowId = res.waId("menuitem_overflow", pkg)
             val toolbarId = res.waId("toolbar", pkg)
             if (toolbarId != 0) {
                 ViewThemeDispatcher.onId(toolbarId) { v ->
                     val cls = activityOf(v)?.javaClass?.name ?: return@onId
+                    // Set only on an info screen whose chat's theme carries colours.
+                    val info = ChatThemes.infoOwner(v)
                     val (bg, icons) = when {
                         cls.contains("Conversation") && !cls.contains("HomeActivity")
-                            -> chatToolbarBg to chatToolbarIcons       // chat scope
+                            // A chat whose theme carries colours has its own bar, and a colour it leaves unset is WhatsApp's.
+                            -> ChatThemes.owner(v)?.let { it.toolbarBg to it.toolbarIcons } ?: (chatToolbarBg to chatToolbarIcons)       // chat scope
                         cls.contains("HomeActivity")
                             -> toolbarBg to toolbarIcons               // home scope
                         cls.contains("ContactInfoActivity")
-                            -> toolbarBg to toolbarIcons               // legacy share with home
+                            // The contact's chat theme replaces the home tokens here, as it replaces the chat tokens in the chat.
+                            -> info?.let { it.toolbarBg to it.toolbarIcons } ?: (toolbarBg to toolbarIcons)   // legacy share with home
                         isDrilledInToolbar(cls)
                             -> 0 to toolbarIcons                       // folder and settings pages, icons only
-                        else -> return@onId                            // unknown activity, leave alone
+                        // Group info draws its toolbar over the name and photo, so a fill there would hide them.
+                        cls.endsWith(".GroupChatInfoActivity") -> return@onId
+                        // Broadcast list and channel info stay untouched unless their chat's theme sets the bar.
+                        else -> info?.takeIf { it.toolbarBg != 0 || it.toolbarIcons != 0 }
+                            ?.let { it.toolbarBg to it.toolbarIcons } ?: return@onId
                     }
+                    if (info != null && (bg != 0 || icons != 0)) HookLog.hit("chat/infoBar", cls.substringAfterLast('.'))
                     // Path A: a user token is painted as set, wallpaper or not.
                     if (bg != 0 || icons != 0) {
                         applyToolbarTreatment(v, bg, icons, overflowId)
@@ -225,11 +237,12 @@ object HomeActivityHook {
             val effectiveIcon = if (fabIcon != 0) fabIcon else 0xFFFFFFFF.toInt()
             installWdsFabHook(classLoader, pkg, res, fabBg, effectiveIcon)
         }
-        // iOS icon pack: FAB glyph, toolbar and action icons; existing tints still colour them.
-        val iosPack = xprefs.getBoolean(Prefs.KEY_IOS_ICON_PACK, false)
-        if (iosPack) installFabCustomIcon(app)
-        if (iosPack) installToolbarCustomIcons(app)
-        if (iosPack) installActionIcons(app)
+        // The pack's FAB glyph, toolbar and action icons; existing tints still colour a template.
+        if (pack != null) {
+            installFabCustomIcon(app, pack)
+            installToolbarCustomIcons(app, pack)
+            installActionIcons(app, pack)
+        }
         if (miniFabBg != 0) installExtendedMiniFabHook(pkg, res, miniFabBg)
         // No mini_fab_icon token: the sparkle tint never worked and is not wanted.
         hookText("extended_mini_fab_text", miniFabLabel, pkg, res)
@@ -759,52 +772,40 @@ object HomeActivityHook {
         return null
     }
 
-    // ── Nav icons: MBWA's iOS glyphs, used with permission; tint composes. ───────────────────
+    // ── Nav icons: the pack's tab glyphs; a template takes the bar's tint, a colour glyph keeps its own colours. ───────────────────
 
-    private var navModuleRes: Resources? = null
-    private val navIconCache = HashMap<String, Drawable?>()
-
-    // tab key -> (unselected/outline name, selected/filled name)
-    private val NAV_ICON_NAMES = mapOf(
-        "chats"  to ("mb_nav_chats_ios"   to "mb_nav_chats_ios_fill"),
-        "status" to ("mb_nav_updates_ios" to "mb_nav_updates_ios_fill"),
-        "comm"   to ("mb_nav_comm_ios"    to "mb_nav_comm_ios_fill"),
-        "calls"  to ("mb_nav_calls_ios"   to "mb_nav_calls_ios_fill"),
+    private val NAV_SLOTS = mapOf(
+        "chats"  to "nav_chats",
+        "status" to "nav_updates",
+        "comm"   to "nav_comm",
+        "calls"  to "nav_calls",
+        "you"    to "nav_you",
     )
     // Fallback ordering when a menu item's entry name is unreadable or names no known tab.
     private val NAV_INDEX_FALLBACK = listOf("chats", "status", "comm", "calls")
 
-    private fun installNavbarCustomIcons(app: Application) {
-        val modRes = navModuleRes ?: runCatching {
-            app.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY).resources
-        }.getOrNull()?.also { navModuleRes = it }
-        if (modRes == null) { XposedBridge.log("[$TAG] nav custom icons: module resources unavailable"); return }
+    private fun installNavbarCustomIcons(app: Application, pack: IconPack) {
         val waRes = app.resources
         val navId = waRes.waId("bottom_nav", app.packageName)
         if (navId == 0) { XposedBridge.log("[$TAG] nav custom icons: bottom_nav id not found"); return }
         ViewThemeDispatcher.onId(navId) { v ->
-            val apply = { applyNavIcons(v, modRes, waRes) }
+            val apply = { applyNavIcons(v, pack, waRes) }
             apply()
             v.post { apply() }
         }
+        YouTab.install(app, pack)
     }
 
-    private fun applyNavIcons(navView: View, modRes: Resources, waRes: Resources) {
+    private fun applyNavIcons(navView: View, pack: IconPack, waRes: Resources) {
         val menu = runCatching { XposedHelpers.callMethod(navView, "getMenu") as? Menu }
             .getOrNull() ?: return
         for (i in 0 until menu.size()) {
             val item = menu.getItem(i) ?: continue
             val entry = runCatching { waRes.getResourceEntryName(item.itemId) }.getOrNull()
             val key = navTabKey(item.itemId, entry, i) ?: continue
-            val (normalName, selectedName) = NAV_ICON_NAMES[key] ?: continue
-            val normal = navDrawable(modRes, normalName) ?: continue
-            val selected = navDrawable(modRes, selectedName) ?: normal
-            val sld = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_checked),
-                    selected.constantState?.newDrawable()?.mutate() ?: selected)
-                addState(IntArray(0),
-                    normal.constantState?.newDrawable()?.mutate() ?: normal)
-            }
+            // The You tab shows the user's own photo; the pack's glyph is only for someone with none.
+            if (key == "you" && !YouTab.noPhoto()) continue
+            val sld = pack.tab(NAV_SLOTS[key] ?: continue) ?: continue
             runCatching { item.icon = sld }
         }
     }
@@ -816,6 +817,7 @@ object HomeActivityHook {
             300 -> return "status"
             400 -> return "calls"
             600 -> return "comm"
+            YouTab.TAB_ID -> return "you"
         }
         if (itemId in 1..0xFFFF) return null
         val n = entryName?.lowercase()
@@ -829,32 +831,31 @@ object HomeActivityHook {
         }
     }
 
-    private fun navDrawable(res: Resources, name: String): Drawable? =
-        navIconCache.getOrPut(name) {
-            val id = res.getIdentifier(name, "drawable", BuildConfig.APPLICATION_ID)
-            if (id == 0) { XposedBridge.log("[$TAG] nav icon missing: $name"); null }
-            else runCatching { res.getDrawable(id, null) }.getOrNull()
-        }
-
-    // Custom home-FAB glyph; the FAB icon tint composes.
+    // Custom home-FAB glyph; the FAB icon tint composes with a template.
     private const val FAB_ICON_TAG = -1167196170
 
-    private fun installFabCustomIcon(app: Application) {
-        val modRes = navModuleRes ?: runCatching {
-            app.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY).resources
-        }.getOrNull()?.also { navModuleRes = it }
-        if (modRes == null) { XposedBridge.log("[$TAG] fab custom icon: module resources unavailable"); return }
+    private fun installFabCustomIcon(app: Application, pack: IconPack) {
         val fabId = app.resources.waId("fab", app.packageName)
         if (fabId == 0) { XposedBridge.log("[$TAG] fab custom icon: fab id not found"); return }
-        val compose = navDrawable(modRes, "mb_ic_compose")
-        val camera = navDrawable(modRes, "mb_ic_camera")
+        val compose = pack.glyph("compose")
+        val camera = pack.glyph("camera")
+        val callAdd = pack.glyph("call_add")
+        if (compose == null && camera == null && callAdd == null) return
         // Via [onFab], not bare onId: id/fab does not re-attach after recreation.
         onFab(fabId) { v ->
             val apply = {
-                // Same `fab` id across Chats(new chat)/Status(new status=camera)/Calls, so pick by cd.
-                val cd = v.contentDescription?.toString()?.lowercase() ?: ""
-                val g = if ("status" in cd) camera else compose
-                if (g != null) (v as? ImageView)?.setImageDrawable(g.constantState?.newDrawable()?.mutate() ?: g)
+                val iv = v as? ImageView
+                // A coverage glyph is already the pack's art for this button's own icon; compose would be wrong on Calls.
+                if (iv != null && !isCoverageGlyph(iv.drawable)) {
+                    // Same `fab` id across Chats(new chat)/Status(new status=camera)/Calls, so pick by cd.
+                    val cd = v.contentDescription?.toString()?.lowercase() ?: ""
+                    val g = when {
+                        "status" in cd -> camera
+                        "call" in cd -> callAdd
+                        else -> compose
+                    }
+                    if (g != null) iv.setImageDrawable(g.constantState?.newDrawable()?.mutate() ?: g)
+                }
             }
             apply()
             v.post { apply() }
@@ -865,26 +866,23 @@ object HomeActivityHook {
         }
     }
 
-    // Toolbar icon swaps; template glyphs, so the toolbar icon tint composes.
-    private fun installToolbarCustomIcons(app: Application) {
-        val modRes = navModuleRes ?: runCatching {
-            app.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY).resources
-        }.getOrNull()?.also { navModuleRes = it }
-        if (modRes == null) { XposedBridge.log("[$TAG] toolbar custom icons: module resources unavailable"); return }
+    // Toolbar icon swaps; a template takes the toolbar icon tint, a colour glyph keeps its own colours.
+    private fun installToolbarCustomIcons(app: Application, pack: IconPack) {
         val waRes = app.resources; val pkg = app.packageName
-        val overflow = navDrawable(modRes, "mb_menu_horizontal")
-        val videocall = navDrawable(modRes, "mb_videocall")
-        val voicecall = navDrawable(modRes, "mb_call")
+        val overflow = pack.glyph("menu")
+        val videocall = pack.glyph("videocall")
+        val voicecall = pack.glyph("call")
 
         // Action views with stable resource ids -> swap directly by id.
-        swapToolbarIconById(waRes, pkg, "menuitem_search", navDrawable(modRes, "mb_ic_search"))
-        swapToolbarIconById(waRes, pkg, "menuitem_camera", navDrawable(modRes, "mb_ic_camera"))
-        swapToolbarIconById(waRes, pkg, "menuitem_payment_rupee_icon", navDrawable(modRes, "mb_rupee"))
-        swapToolbarIconById(waRes, pkg, "whatsapp_toolbar_home", navDrawable(modRes, "mb_ic_back"))
+        swapToolbarIconById(waRes, pkg, "menuitem_search", pack.glyph("search"))
+        swapToolbarIconById(waRes, pkg, "menuitem_camera", pack.glyph("camera"))
+        swapToolbarIconById(waRes, pkg, "menuitem_payment_rupee_icon", pack.glyph("rupee"))
+        swapToolbarIconById(waRes, pkg, "whatsapp_toolbar_home", pack.glyph("back"))
+        NavArrow.install(app, pack.glyph("back"))
 
         // Toolbar: the overflow via setOverflowIcon, and the chat call buttons.
         val toolbarId = waRes.waId("toolbar", pkg)
-        if (toolbarId != 0) {
+        if (toolbarId != 0 && (overflow != null || videocall != null || voicecall != null)) {
             ViewThemeDispatcher.onId(toolbarId) { tb ->
                 val apply = {
                     if (overflow != null) runCatching {
@@ -933,38 +931,104 @@ object HomeActivityHook {
         walk(root)
     }
 
-    // Action icon swaps by id; an id that resolves to 0 is skipped.
+    // Action icon swaps by view id; a slot the pack lacks keeps WhatsApp's glyph.
     private val ACTION_ICON_GLYPHS = mapOf(
-        "search_view_clear_button" to "mb_ic_clear",
-        "search_close_btn" to "mb_ic_clear",
-        "mute_icon" to "mb_ic_mute",
-        "unified_mute_icon" to "mb_ic_mute",
-        "pin_indicator" to "mb_ic_pin",
-        "selection_pin_button" to "mb_ic_pin",
-        "reaction_picker_btn" to "mb_ic_emoji",
-        "reply_icon" to "mb_ic_reply",
-        "reply_icon_button" to "mb_ic_reply",
-        "forward" to "mb_ic_forward",
-        "selection_delete_button" to "mb_ic_delete",
-        "qr_code" to "mb_ic_qr",
-        "download_button" to "mb_ic_download",
-        "message_btn" to "mb_ic_message",
-        "fab_second" to "mb_ic_compose",
+        "search_view_clear_button" to "clear",
+        "search_close_btn" to "clear",
+        "mute_icon" to "mute",
+        "unified_mute_icon" to "mute",
+        "pin_indicator" to "pin",
+        "reaction_picker_btn" to "emoji",
+        "reply_icon" to "reply",
+        "reply_icon_button" to "reply",
+        "forward" to "forward",
+        "download_button" to "download",
+        "message_btn" to "message",
+        "fab_second" to "compose",
     )
 
-    private fun installActionIcons(app: Application) {
-        val modRes = navModuleRes ?: runCatching {
-            app.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY).resources
-        }.getOrNull()?.also { navModuleRes = it }
-        if (modRes == null) return
+    private val muteHeldTag = tagKey("wathemer-mute-mark")
+    private val muteListenerTag = tagKey("wathemer-mute-mark-listener")
+
+    private fun installActionIcons(app: Application, pack: IconPack) {
         val waRes = app.resources; val pkg = app.packageName
-        for ((idName, glyphName) in ACTION_ICON_GLYPHS) {
-            val g = navDrawable(modRes, glyphName) ?: continue
+        for ((idName, slot) in ACTION_ICON_GLYPHS) {
+            val g = pack.glyph(slot) ?: continue
             val id = waRes.waId(idName, pkg)
             if (id == 0) continue
             ViewThemeDispatcher.onId(id) { v ->
                 (v as? ImageView)?.setImageDrawable(g.constantState?.newDrawable()?.mutate() ?: g)
             }
         }
+        installMuteMark(waRes, pkg, pack.glyph("mute_chat"))
+        hookMenuIcons(app, pack)
+    }
+
+    /** The chat list's muted mark is set by WhatsApp when its stub inflates, which can be after attach, so the swap is held on layout. */
+    private fun installMuteMark(waRes: Resources, pkg: String, g: Drawable?) {
+        if (g == null) return
+        val id = waRes.waId("mute_indicator", pkg)
+        if (id == 0) return
+        ViewThemeDispatcher.onId(id) { v ->
+            val iv = v as? ImageView ?: return@onId
+            val hold = {
+                runCatching {
+                    val ours = iv.getTag(muteHeldTag) as? Drawable
+                    if (ours == null || iv.drawable !== ours) {
+                        val mine = g.constantState?.newDrawable()?.mutate() ?: g
+                        iv.setImageDrawable(mine)
+                        iv.setTag(muteHeldTag, mine)
+                    }
+                }
+                Unit
+            }
+            hold()
+            if (iv.getTag(muteListenerTag) == null) {
+                iv.setTag(muteListenerTag, true)
+                iv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> hold() }
+            }
+        }
+    }
+
+    // Menu actions are ActionMenuItemViews, so their glyph goes in through setIcon by menu item id: the selection bar's, and the Settings toolbar's QR.
+    private val MENU_ICON_GLYPHS = mapOf(
+        "menuitem_conversations_pin" to "pin",
+        "menuitem_conversations_delete" to "delete",
+        "menuitem_qr_code" to "qr",
+    )
+
+    private const val MENU_ICON_HOOK = "icons/menuActions"
+
+    private fun hookMenuIcons(app: Application, pack: IconPack) {
+        val waRes = app.resources; val pkg = app.packageName
+        // A SparseArray, so a bind looks the item up without boxing its id.
+        val glyphs = SparseArray<Drawable>()
+        for ((idName, slot) in MENU_ICON_GLYPHS) {
+            val g = pack.glyph(slot) ?: continue
+            val id = waRes.waId(idName, pkg)
+            if (id != 0) glyphs.put(id, g)
+        }
+        if (glyphs.size() == 0) { HookLog.skip(MENU_ICON_HOOK, "no menu id resolved"); return }
+        runCatching {
+            val itemView = XposedHelpers.findClass("androidx.appcompat.view.menu.ActionMenuItemView", app.classLoader)
+            val itemData = itemView.getMethod("getItemData")
+            XposedHelpers.findAndHookMethod(itemView, "setIcon", Drawable::class.java, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val icon = param.args[0] as? Drawable ?: return@runCatching
+                        val view = param.thisObject as? TextView ?: return@runCatching
+                        // initialize stores the item before it calls setIcon and sets the view's id after.
+                        val item = itemData.invoke(view) as? MenuItem ?: return@runCatching
+                        val glyph = glyphs.get(item.itemId) ?: return@runCatching
+                        val mine = glyph.constantState?.newDrawable()?.mutate() ?: return@runCatching
+                        // WhatsApp tints its own glyph before it gets here, so ours is drawn in the colour of the one it replaces.
+                        mine.setTint(GlyphProbe.ink(icon) ?: view.currentTextColor)
+                        param.args[0] = mine
+                        HookLog.hit(MENU_ICON_HOOK)
+                    }.onFailure { HookLog.fail(MENU_ICON_HOOK, it) }
+                }
+            })
+            HookLog.arm(MENU_ICON_HOOK, "ActionMenuItemView.setIcon")
+        }.onFailure { HookLog.fail(MENU_ICON_HOOK, it) }
     }
 }

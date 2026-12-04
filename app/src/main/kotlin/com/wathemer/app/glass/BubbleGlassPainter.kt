@@ -18,7 +18,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** One bubble of glass, a rounded rect or a pack silhouette, shared by every stamping surface and GlassBubbleDrawable so the material cannot drift; never cache a position here, a stale position is behind every artefact. */
+/** One bubble of glass, a rounded rect or a pack silhouette, shared by every stamping surface and GlassBubbleDrawable so the material cannot drift; never cache a position here. */
 class BubbleGlassPainter(private val density: Float) {
 
     /** Transmission, dim and light in one pass, built on first use; null falls back to the panes' two programs below. */
@@ -59,6 +59,54 @@ class BubbleGlassPainter(private val density: Float) {
     private var sharpShader: BitmapShader? = null
     private var sharpOf: Bitmap? = null
     private val sharpMatrix = Matrix()
+
+    // What each child reads the wallpaper through while a reaction plays; one each, since uniforms live on the program, made when one first plays.
+    private var reactContent: ReactionShader? = null
+    private var reactSharp: ReactionShader? = null
+    private var reactSoft: ReactionShader? = null
+
+    private fun readContent(child: Shader, x: Float, y: Float): Shader {
+        if (!ReactionFx.reads()) return child
+        return (reactContent ?: ReactionShader(REACT_STRENGTH).also { reactContent = it }).wrap(child, x, y)
+    }
+
+    private fun readSharp(child: Shader, x: Float, y: Float): Shader {
+        if (!ReactionFx.reads()) return child
+        return (reactSharp ?: ReactionShader(REACT_STRENGTH).also { reactSharp = it }).wrap(child, x, y)
+    }
+
+    private fun readSoft(child: Shader, x: Float, y: Float): Shader {
+        if (!ReactionFx.reads()) return child
+        return (reactSoft ?: ReactionShader(REACT_STRENGTH).also { reactSoft = it }).wrap(child, x, y)
+    }
+
+    // One per painter, made when the first copy arrives.
+    private var overlay: EffectOverlay? = null
+
+    /** The overlay placed for this surface, or null with no copy to show; it lets go once the effect has left. */
+    private fun overlayFor(fx: EffectBackdrop.Frame?, screenX: Float, screenY: Float): EffectOverlay? {
+        if (fx == null) {
+            overlay?.clear()
+            return null
+        }
+        val o = overlay ?: EffectOverlay().also { overlay = it }
+        return if (o.place(fx, screenX, screenY)) o else null
+    }
+
+    /** Binds [laid] as [name], or [plain] for good when a program with the effect over it is refused. */
+    private fun bind(rs: RuntimeShader, name: String, laid: Shader, plain: Shader) {
+        if (laid === plain) {
+            rs.setInputShader(name, plain)
+            return
+        }
+        try {
+            rs.setInputShader(name, laid)
+        } catch (t: Throwable) {
+            EffectBackdrop.programFailed(t)
+            rs.setInputShader(name, plain)
+        }
+    }
+
     private var uniformSharpDim = -1f
     private var uniformDetail = -1f
     private val fieldMatrix = Matrix()
@@ -148,11 +196,13 @@ class BubbleGlassPainter(private val density: Float) {
         rec: WallpaperRecord? = null,
         /** A colour iOS style lays over its glass, straight; only a selection carries one. */
         iosTint: Int = 0,
+        /** The playing effect's copy, seen through the glass over the wallpaper; null leaves the wallpaper alone. */
+        fx: EffectBackdrop.Frame? = null,
     ) {
         if (clip.width() <= 0f || clip.height() <= 0f) return
         val ios = params.ios
         if (ios != null) {
-            paintIos(canvas, clip, ios, params.cornerRadius, bmp, place, rec, screenX, screenY, dim, fadeLineScreenY, fadeLen, radii, mask, iosTint)
+            paintIos(canvas, clip, ios, params.cornerRadius, bmp, place, rec, screenX, screenY, dim, fadeLineScreenY, fadeLen, radii, mask, iosTint, fx)
             return
         }
         val rcap = minOf(clip.height() / 2f, clip.width() / 2f)
@@ -221,20 +271,30 @@ class BubbleGlassPainter(private val density: Float) {
             fs.setLocalMatrix(local)
             // Bitmap to shader space: place maps bitmap to screen; subtract the bubble's screen origin.
             matrix.set(place)
+            ReactionFx.nudge(matrix)
             matrix.postTranslate(-screenX, -screenY)
             val cs = contentShaderFor(bmp)
             cs.setLocalMatrix(matrix)
+            val reactX = screenX - ReactionFx.viewX
+            val reactY = screenY - ReactionFx.viewY
+            val over = overlayFor(fx, screenX, screenY)
+            val contentPlain = readContent(cs, reactX, reactY)
+            // The program dims after the children, so the effect is given back what it will lose.
+            val contentLaid = over?.over(EffectOverlay.CONTENT, contentPlain, EffectOverlay.gainFor(dimNow)) ?: contentPlain
             // Rebind every draw, after setLocalMatrix: it discards the native instance the binding stored.
-            fs.setInputShader("content", cs)
+            bind(fs, "content", contentLaid, contentPlain)
             // The sharp child the same way; with no source the copy stands in, so the child is never unbound.
             if (hasSharp) {
                 sharpMatrix.set(sharpPlace)
+                ReactionFx.nudge(sharpMatrix)
                 sharpMatrix.postTranslate(-screenX, -screenY)
                 val ss = sharpShaderFor(sharp)
                 ss.setLocalMatrix(sharpMatrix)
-                fs.setInputShader("sharp", ss)
+                val sharpPlain = readSharp(ss, reactX, reactY)
+                val sharpLaid = over?.over(EffectOverlay.SHARP, sharpPlain, EffectOverlay.gainFor(dimNow) * EffectOverlay.gainFor(sharpDimNow)) ?: sharpPlain
+                bind(fs, "sharp", sharpLaid, sharpPlain)
             } else {
-                fs.setInputShader("sharp", cs)
+                bind(fs, "sharp", contentLaid, contentPlain)
             }
             // Bound every draw like the others; with no pack it points at the copy and is never read.
             if (mask != null && useFieldNow > 0f) {
@@ -282,6 +342,7 @@ class BubbleGlassPainter(private val density: Float) {
         var transmitted = false
         if (bmp != null && place != null && bmp.width > 0 && bmp.height > 0) {
             matrix.set(place)
+            ReactionFx.nudge(matrix)
             matrix.postTranslate(-screenX, -screenY)
             if (rs != null) {
                 val cs = contentShaderFor(bmp)
@@ -391,6 +452,7 @@ class BubbleGlassPainter(private val density: Float) {
         radii: FloatArray?,
         mask: MaskRef?,
         tint: Int,
+        fx: EffectBackdrop.Frame?,
     ) {
         val w = clip.width()
         val h = clip.height()
@@ -474,19 +536,29 @@ class BubbleGlassPainter(private val density: Float) {
         local.setTranslate(clip.left, clip.top)
         rs.setLocalMatrix(local)
         matrix.set(deepPlace)
+        ReactionFx.nudge(matrix)
         matrix.postTranslate(-screenX, -screenY)
         val cs = contentShaderFor(deep)
         cs.setLocalMatrix(matrix)
+        val reactX = screenX - ReactionFx.viewX
+        val reactY = screenY - ReactionFx.viewY
+        val over = overlayFor(fx, screenX, screenY)
+        val contentPlain = readContent(cs, reactX, reactY)
+        // The deep copy is dimmed by the program when it was not folded; the light one always carries its dim.
+        val contentLaid = over?.over(EffectOverlay.CONTENT, contentPlain, EffectOverlay.gainFor(copyDim)) ?: contentPlain
         // Every child rebound each draw, after its matrix, as the fused path does.
-        rs.setInputShader("content", cs)
+        bind(rs, "content", contentLaid, contentPlain)
         if (hasSoft) {
             softMatrix.set(softPlace)
+            ReactionFx.nudge(softMatrix)
             softMatrix.postTranslate(-screenX, -screenY)
             val ss = softShaderFor(soft)
             ss.setLocalMatrix(softMatrix)
-            rs.setInputShader("soft", ss)
+            val softPlain = readSoft(ss, reactX, reactY)
+            val softLaid = over?.over(EffectOverlay.SOFT, softPlain, 1f) ?: softPlain
+            bind(rs, "soft", softLaid, softPlain)
         } else {
-            rs.setInputShader("soft", cs)
+            bind(rs, "soft", contentLaid, contentPlain)
         }
         if (mask != null) {
             val f = mask.field
@@ -555,6 +627,7 @@ class BubbleGlassPainter(private val density: Float) {
         path.addRoundRect(clip, pathRadii, Path.Direction.CW)
         if (deep != null && deepPlace != null) {
             matrix.set(deepPlace)
+            ReactionFx.nudge(matrix)
             matrix.postTranslate(clip.left - screenX, clip.top - screenY)
             val cs = contentShaderFor(deep)
             cs.setLocalMatrix(matrix)
@@ -591,7 +664,7 @@ class BubbleGlassPainter(private val density: Float) {
         }
     }
 
-    /** The recipe's colour as one matrix, keyed by its fill and the copy's dim to the 256th; a few sizes share each. */
+    /** The recipe's colour as one matrix, keyed by its fill and the copy's dim in 8 bits each; a few sizes share each. */
     private fun flatFilter(ios: IosRecipe, fill: Float, copyDim: Float): ColorFilter {
         if (flatFiltersOf !== ios) {
             flatFilters = HashMap()
@@ -635,5 +708,8 @@ class BubbleGlassPainter(private val density: Float) {
     private companion object {
         /** Under this mean brightness the glass takes no lift, the panes' program's floor. */
         const val AMBIENT_FLOOR = 0.2f
+
+        /** How much of a water reaction's bend a bubble's glass shows; 1 is all of it. */
+        const val REACT_STRENGTH = 1f
     }
 }

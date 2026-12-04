@@ -17,11 +17,14 @@ import com.wathemer.app.glass.GlassBubbleDrawable
 import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassShader
+import com.wathemer.app.glass.GlintState
 import com.wathemer.app.glass.MaskRef
 import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.BubbleShapes
+import com.wathemer.app.hooks.ChatBubbles
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.dexkit.Deobfuscator
+import com.wathemer.app.hooks.screens.ChatScreen
 import com.wathemer.app.settings.prefs.GlassDefaults
 import com.wathemer.app.settings.prefs.Prefs
 import de.robv.android.xposed.XC_MethodHook
@@ -37,6 +40,9 @@ private const val BUBBLE_RADIUS_DP = 16f
 private const val BUBBLE_FLAT_RADIUS_DP = 4f
 
 private var bubbleMergeOn = false
+
+/** The corner radius of a glass bubble, px; the media frame clips with the same number. */
+internal fun bubbleCornerPx(density: Float): Float = ChatScreen.bubbleRadiusDp(BUBBLE_RADIUS_DP) * density
 
 /** One rasterising copy per side and variant, indexed side times two plus continuation; a shared base must not have its bounds moved. */
 private val maskCopies = arrayOfNulls<Drawable>(4)
@@ -57,20 +63,20 @@ private fun bubbleParams(density: Float) = GlassParams(density).apply {
     depthRatio = DEPTH_RATIO
     maxDisplacePx = DISPLACE_DP * density
     fresnelStrength = 0.5f
-    cornerRadius = BUBBLE_RADIUS_DP * density
+    cornerRadius = ChatScreen.bubbleRadiusDp(BUBBLE_RADIUS_DP) * density
     // No colour fringe on a bubble: its source is a pre-blurred copy, and the fringe costs two reads per pixel.
     dispersion = 0f
     // tintColor deliberately unset: it resolves after WhatsApp asks for this drawable, so a provider supplies it.
 }
 
-/** PRIORITY_HIGHEST so this result is the factory's last word; the user's bubble colours are deliberately ignored while glass is on. */
-internal fun installBubbleGlass(app: Application) {
+/** PRIORITY_HIGHEST so this result is the factory's last word; the user's bubble colours are deliberately ignored while glass is on. True once the hook is in. */
+internal fun installBubbleGlass(app: Application): Boolean {
     val cl = app.classLoader
     // The resolver opens DexKit itself on a cache miss, so this never relies on BubbleColors or BubbleShapes having opened it.
     val dex = Deobfuscator
     val method = dex.loadBubbleDrawableMethod(app, cl) ?: run {
         XposedBridge.log("[$TAG] bubble drawable method unresolved; no bubble glass")
-        return
+        return false
     }
     // Persist the lookup so the next launch is a cache hit.
     runCatching { dex.saveCache() }
@@ -93,6 +99,8 @@ internal fun installBubbleGlass(app: Application) {
             (if (packs) "in=${BubbleShapes.glassKind(2)} out=${BubbleShapes.glassKind(3)}" else "none") +
             " (shaped switch=$shapedOn)",
     )
+    // A chat theme's own bubble shape reaches its glass through this hook; false with Chat themes off.
+    val chatPacks = ChatBubbles.installUnderGlass(app, cl, method)
     // Logged, not used: both sides share one tint, and this line answers "the bubbles are not my colour".
     XposedBridge.log(
         "[$TAG] bubble glass arming on ${method.name} " +
@@ -109,16 +117,20 @@ internal fun installBubbleGlass(app: Application) {
                 // Arg 1 is WA's own collapse state, named by its error string; 2 and 3 are the tail-less continuations.
                 val collapse = param.args.getOrNull(1) as? Int ?: -1
                 val continuation = collapse == 2 || collapse == 3
+                // A chat whose theme names a shape for this side takes it over the main look's; null leaves the side to the main look.
+                val own = if (chatPacks) ChatBubbles.glassSideOf(param.thisObject, position) else null
+                val kind = own?.kind ?: BubbleShapes.glassKind(position)
                 // A colour art side keeps the pack's own drawable with no glass over it; BubbleColors leaves shaped sides untinted.
-                if (BubbleShapes.glassKind(position) == BubbleShapes.GlassKind.ART) {
-                    val art = BubbleShapes.packCopy(position, continuation)
+                if (kind == BubbleShapes.GlassKind.ART) {
+                    val art = if (own != null) BubbleShapes.packCopy(own.style, position, continuation) else BubbleShapes.packCopy(position, continuation)
                     if (art != null) {
-                        param.result = art
+                        // Rows that show no bubble ask the factory too; the art keeps off them, as the glass does.
+                        param.result = GlassArtBubble(art, { currentRow }, ::isBubblelessRow)
                         logOnce("bubble art kept under glass (position=$position)")
                         return
                     }
                 }
-                val shaped = BubbleShapes.glassKind(position) == BubbleShapes.GlassKind.MASK
+                val shaped = kind == BubbleShapes.GlassKind.MASK
                 var flag = if (bubbleMergeOn && (position == 2 || position == 3) && continuation) {
                     GlassBubblePane.FLAG_EXT or (if (position == 3) GlassBubblePane.FLAG_OUTGOING else 0)
                 } else {
@@ -126,7 +138,8 @@ internal fun installBubbleGlass(app: Application) {
                 }
                 if (position == 3) flag = flag or GlassBubblePane.FLAG_SIDE_OUT
                 if (continuation) flag = flag or GlassBubblePane.FLAG_CONT
-                if (shaped) flag = flag or GlassBubblePane.FLAG_SHAPED
+                // The chat's shape rides in the flag, so the list's mark and the drawable's own path both find it.
+                if (shaped) flag = flag or GlassBubblePane.FLAG_SHAPED or (if (own != null) GlassBubblePane.packFlag(own.style) else 0)
                 // One tint for both sides; sender is carried by alignment, per-side colour belongs behind an explicit opt-in.
                 val bp = bubbleParams(density)
                 param.result = GlassBubbleDrawable(
@@ -164,14 +177,16 @@ internal fun installBubbleGlass(app: Application) {
                     },
                     listDraws = { row -> bubbleBackgroundActive() && row.parent === convListRef?.get() },
                     flag = flag,
-                    flatRadiusPx = if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP * density else 0f,
+                    flatRadiusPx = ChatScreen.bubbleFlatDp(if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP else 0f) * density,
                     maskFor = if (shaped) ::bubbleMaskFor else null,
                     ios = if (IOS_STYLE) ::iosGlassFor else null,
+                    fit = if (MEDIA_FRAME_ARMED) ::fitToFrame else null,
                 )
                 logOnce("bubble glass applied (position=$position${if (shaped) ", shaped" else ""})")
             }
         },
     )
+    return true
 }
 
 private val innerRoundTag = tagKey("wathemer-inner-round")
@@ -180,7 +195,7 @@ private val innerRoundTag = tagKey("wathemer-inner-round")
 internal fun roundInnerSurface(v: View, what: String) {
     // clipChildren=false is WhatsApp saying content overflows this box; an outline clip cuts it off instead.
     if ((v as? ViewGroup)?.clipChildren == false) return
-    val r = (BUBBLE_RADIUS_DP - 4f).coerceAtLeast(2f) * v.resources.displayMetrics.density
+    val r = (ChatScreen.bubbleRadiusDp(BUBBLE_RADIUS_DP) - 4f).coerceAtLeast(2f) * v.resources.displayMetrics.density
     if (v.outlineProvider !is InnerRound) {
         v.outlineProvider = InnerRound(r)
         v.clipToOutline = true
@@ -243,7 +258,7 @@ internal fun ensureBubbleBackground(list: AbsListView) {
     bg.rimColor = glassTint(BUBBLE_RIM_ALPHA)
     bg.rimWidth = density
     bg.collect = { out -> collectBubbleRects(out) }
-    bg.flatRadiusPx = if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP * density else 0f
+    bg.flatRadiusPx = ChatScreen.bubbleFlatDp(if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP else 0f) * density
     // Rotation, split screen and folds resize the list; the bitmap survives, the mapping does not.
     bg.onGeometryChanged = { markWallpaperGeometryDirty() }
     bg.install()
@@ -265,47 +280,68 @@ private fun rowDisplacement(v: View, depth: Int = 0): Float {
     return 0f
 }
 
+/** What [readRowBubble] last found: the bubble's screen rect, its corner flag and its pack silhouette. */
+private val bubbleOnScreen = RectF()
+private var readFlag = 0
+private var readRef: MaskRef? = null
+
+/** One row's bubble as the collector reads it, into [bubbleOnScreen], [readFlag] and [readRef]; false when the row shows none. */
+private fun readRowBubble(row: View, density: Float): Boolean {
+    if (row.height <= 0 || row.visibility != View.VISIBLE) return false
+    val mark = bubbleBoundsByRow[row] ?: return false
+    // See BubbleMark: a height mismatch means re-bound and not yet re-reported, so the rect is not trusted.
+    if (mark.rowH != row.height) return false
+    if (isBubblelessRow(row)) return false
+    // A shaped bubble keeps its whole box: WhatsApp draws a pack's overhang past the row, so this must too.
+    val shaped = (mark.flag and GlassBubblePane.FLAG_SHAPED) != 0
+    var flag = mark.flag
+    if (shaped) {
+        bubbleRectScratch.set(mark.rect)
+    } else {
+        GlassBubbleDrawable.clamp(mark.rect, row.height, density, 2f * density, bubbleRectScratch)
+        // A framed row takes its edge from the media, and a joined one keeps all four corners round, which the clip can do in one analytic rrect.
+        if (MEDIA_FRAME_ARMED && fitToFrame(row, mark.rect, bubbleRectScratch)) flag = flag and GlassBubblePane.FLAG_EXT.inv()
+    }
+    if (bubbleRectScratch.width() <= 0f || bubbleRectScratch.height() <= 0f) return false
+    readRef = if (shaped) maskOf(mark) else null
+    readFlag = flag
+    row.getLocationOnScreen(bubbleRowAt)
+    val swipeDx = rowDisplacement(row)
+    bubbleOnScreen.set(
+        bubbleRowAt[0] + bubbleRectScratch.left + swipeDx,
+        bubbleRowAt[1] + bubbleRectScratch.top,
+        bubbleRowAt[0] + bubbleRectScratch.right + swipeDx,
+        bubbleRowAt[1] + bubbleRectScratch.bottom,
+    )
+    return true
+}
+
 /** Rebuilt per frame, no allocation; a row with no mark has not drawn since the hook armed and is skipped. */
 private fun collectBubbleRects(out: RectList) {
     val list = convListRef?.get() ?: return
     val density = list.resources.displayMetrics.density
-    val insetX = density
-    val insetY = 2f * density
     for (i in 0 until list.childCount) {
         val row = list.getChildAt(i) ?: continue
-        if (row.height <= 0 || row.visibility != View.VISIBLE) continue
-        val mark = bubbleBoundsByRow[row] ?: continue
-        // See BubbleMark: a height mismatch means re-bound and not yet re-reported, so the rect is not trusted.
-        if (mark.rowH != row.height) continue
-        if (isBubblelessRow(row)) continue
-        // A shaped bubble keeps its whole box: WhatsApp draws a pack's overhang past the row, so this must too.
-        val shaped = (mark.flag and GlassBubblePane.FLAG_SHAPED) != 0
-        if (shaped) {
-            bubbleRectScratch.set(mark.rect)
-        } else {
-            GlassBubbleDrawable.clamp(mark.rect, row.height, insetX, insetY, bubbleRectScratch)
-        }
-        if (bubbleRectScratch.width() <= 0f || bubbleRectScratch.height() <= 0f) continue
-        val ref = if (shaped) maskOf(mark) else null
-        row.getLocationOnScreen(bubbleRowAt)
-        val swipeDx = rowDisplacement(row)
-        out.add(
-            bubbleRowAt[0] + bubbleRectScratch.left + swipeDx,
-            bubbleRowAt[1] + bubbleRectScratch.top,
-            bubbleRowAt[0] + bubbleRectScratch.right + swipeDx,
-            bubbleRowAt[1] + bubbleRectScratch.bottom,
-            mark.flag,
-            ref,
-        )
+        if (!readRowBubble(row, density)) continue
+        out.add(bubbleOnScreen.left, bubbleOnScreen.top, bubbleOnScreen.right, bubbleOnScreen.bottom, readFlag, readRef)
     }
     // Deliberately no frame driver: report stores rest, swipeDx re-adds the offset; do not re-add a per-frame invalidate.
+}
+
+/** [row]'s bubble for a glint: its screen rect, corner flag and pack silhouette into [into]; false when the row shows no bubble. */
+internal fun glintBubbleOf(row: View, into: GlintState): Boolean {
+    if (!readRowBubble(row, row.resources.displayMetrics.density)) return false
+    into.rect.set(bubbleOnScreen)
+    into.flag = readFlag
+    into.mask = readRef
+    return true
 }
 
 /** The mark's field for its size and variant; a recycled row changes variant at the same size, so the stamp carries both. */
 private fun maskOf(mark: BubbleMark): MaskRef? {
     val w = mark.rect.width()
     val h = mark.rect.height()
-    val variant = mark.flag and (GlassBubblePane.FLAG_SIDE_OUT or GlassBubblePane.FLAG_CONT)
+    val variant = mark.flag and (GlassBubblePane.FLAG_SIDE_OUT or GlassBubblePane.FLAG_CONT or GlassBubblePane.PACK_MASK)
     val stamp = (w.toLong() shl 40) or (h.toLong() shl 20) or variant.toLong()
     if (mark.maskStamp == stamp) return mark.mask
     mark.maskStamp = stamp
@@ -313,15 +349,28 @@ private fun maskOf(mark: BubbleMark): MaskRef? {
     return mark.mask
 }
 
-/** The pack silhouette for one bubble: side and variant pick the nine-patch, the size picks the texture. */
+/** One rasterising copy per chat pack, side and variant, keyed past the main look's four so two chats never share a field. */
+private val chatMaskCopies = HashMap<Int, Drawable>()
+
+/** The pack silhouette for one bubble: side, variant and the flag's pack pick the nine-patch, the size picks the texture. */
 private fun bubbleMaskFor(flag: Int, w: Int, h: Int): MaskRef? {
     val dir = if ((flag and GlassBubblePane.FLAG_SIDE_OUT) != 0) 3 else 2
     val cont = (flag and GlassBubblePane.FLAG_CONT) != 0
     val idx = (if (dir == 3) 2 else 0) + (if (cont) 1 else 0)
-    val nine = maskCopies[idx] ?: BubbleShapes.packCopy(dir, cont)?.also { maskCopies[idx] = it } ?: return null
-    val field = BubbleMaskFields.fieldFor(idx, nine, w, h) ?: return null
+    val pack = GlassBubblePane.packOf(flag)
+    val key = if (pack == 0) idx else pack * 4 + idx
+    val nine = maskCopyOf(pack, dir, cont, idx, key) ?: return null
+    val field = BubbleMaskFields.fieldFor(key, nine, w, h) ?: return null
     return MaskRef(field, w, h)
 }
+
+/** The main look's copy for the side and variant, or the chat's own when the flag names a pack. */
+private fun maskCopyOf(pack: Int, dir: Int, cont: Boolean, idx: Int, key: Int): Drawable? =
+    if (pack == 0) {
+        maskCopies[idx] ?: BubbleShapes.packCopy(dir, cont)?.also { maskCopies[idx] = it }
+    } else {
+        chatMaskCopies[key] ?: BubbleShapes.packCopy(pack, dir, cont)?.also { chatMaskCopies[key] = it }
+    }
 
 /** The row being drawn; plain field, written and read on the UI thread inside one draw pass. */
 internal var currentRow: View? = null
@@ -334,7 +383,7 @@ private var rowHookInstalled = false
 internal fun ensureRowHook() {
     if (rowHookInstalled) return
     rowHookInstalled = true
-    // One runCatching per hook: a single guard silently took three features down with one failed resolve.
+    // One runCatching per hook: a single guard would take three features down with one failed resolve.
     runCatching {
         XposedHelpers.findAndHookMethod(
             ListView::class.java, "drawChild",
@@ -399,7 +448,7 @@ internal fun ensureRowHook() {
     }.onFailure { XposedBridge.log("[$TAG] row hook (View.draw) failed: $it") }
 
     runCatching {
-        // A separate job from View.draw, and neither hook covers the other; collapsing them regressed the second-selection slab.
+        // A separate job from View.draw, and neither hook covers the other; without this one a second selected message stays a flat slab.
         XposedHelpers.findAndHookMethod(
             View::class.java, "updateDisplayListIfDirty",
             object : XC_MethodHook() {
@@ -425,6 +474,12 @@ internal fun ensureRowHook() {
 /** A message row outside a chat, Message info's or a Starred or Kept one; a row to these hooks so its bubble glass can find its place. */
 private fun isLoneMessageRow(v: View): Boolean =
     v.parent != null && (v.parent === messageInfoCenterRef?.get() || isMessageListRow(v))
+
+/** A row of a conversation's list or of Message info, Starred or Kept; a list is any ListView, since the chat's own is known only after its first layout. */
+internal fun isMessageRow(v: View): Boolean {
+    val p = v.parent ?: return false
+    return p is AbsListView || p === convListRef?.get() || isLoneMessageRow(v)
+}
 
 /** Starred's and Kept's lists, whose rows are messages outside a chat; a few weak slots, compared on every draw. */
 private val messageListRefs = arrayOfNulls<WeakReference<View>>(3)

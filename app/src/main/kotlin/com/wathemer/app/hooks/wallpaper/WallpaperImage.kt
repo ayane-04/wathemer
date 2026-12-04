@@ -13,8 +13,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import com.wathemer.app.glass.ReactionFx
 import com.wathemer.app.glass.WallpaperLook
 import com.wathemer.app.hooks.ActivityLifecycle
+import com.wathemer.app.hooks.ChatThemes
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.WaIds
@@ -56,7 +58,8 @@ class WallpaperImage private constructor(
             }
         }
         ActivityLifecycle.onResumed("wallpaperChat") { activity ->
-            if (HostPackages.isHost(activity.packageName) && activity.javaClass.name == ChatWallpapers.CONVERSATION) {
+            val cls = activity.javaClass.name
+            if (HostPackages.isHost(activity.packageName) && (cls == ChatWallpapers.CONVERSATION || ChatThemes.isInfoScreen(cls))) {
                 runCatching { recheck(activity) }
                     .onFailure { XposedBridge.log("$TAG: recheck(${activity.javaClass.simpleName}) failed: ${it.message}") }
             }
@@ -77,14 +80,15 @@ class WallpaperImage private constructor(
         if (!xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)) {
             return
         }
-        // The chat's own entry first; the global image is the fallback here as it is everywhere else.
-        if (cls == ChatWallpapers.CONVERSATION) {
+        // The chat's own entry first, for its info screens too; the global image is the fallback here as it is everywhere else.
+        val info = ChatThemes.isInfoScreen(cls)
+        if (cls == ChatWallpapers.CONVERSATION || info) {
             val entry = ChatWallpapers.entryFor(activity, null)
             if (entry != null) {
                 val prepared = ChatWallpapers.take(activity, entry)
                 if (prepared != null) {
                     injectWallpaper(activity, prepared.bitmap, WallpaperLook(entry.stamp, entry.dim, entry.blur))
-                    HookLog.hit("chat/wallpaperInject", "stamp ${entry.stamp}")
+                    HookLog.hit(if (info) "chat/infoWallpaper" else "chat/wallpaperInject", "stamp ${entry.stamp}")
                     return
                 }
             }
@@ -164,7 +168,8 @@ class WallpaperImage private constructor(
             navigationBarColor = 0
         }
 
-        val imageView = ImageView(activity).apply {
+        // The reacting view only when a wallpaper reaction was asked for, so nothing changes for anyone else.
+        val imageView = (if (ReactionFx.armed) ReactiveWallpaperView(activity) else ImageView(activity)).apply {
             tag = WALLPAPER_TAG
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -237,7 +242,7 @@ class WallpaperImage private constructor(
         return null
     }
 
-    /** Every resume of a chat: if its entry changed while it was open, swap the image in place before the frame. */
+    /** Every resume of a chat or its info screen: if its entry changed while it was open, swap the image in place before the frame. */
     private fun recheck(activity: Activity) {
         val decor = activity.window.decorView
         val imageView = decor.getTag(wallpaperImageTag) as? ImageView ?: return

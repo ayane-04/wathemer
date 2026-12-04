@@ -88,6 +88,13 @@
             android:exported="true"
             tools:ignore="ExportedContentProvider" />
 
+        <!-- Serves imported icon packs to the WhatsApp hook; exported, so it is jailed to its own dir and answers only WhatsApp and this app. -->
+        <provider
+            android:name=".IconPackProvider"
+            android:authorities="${applicationId}.iconpacks"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <!-- Theme shares and the downloaded update; not exported, each receiver gets a one-shot read on its one Uri. -->
         <provider
             android:name="androidx.core.content.FileProvider"

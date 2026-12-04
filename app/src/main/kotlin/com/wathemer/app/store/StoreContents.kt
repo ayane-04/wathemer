@@ -9,7 +9,6 @@ import com.wathemer.app.settings.prefs.TickStyles
 
 /** The switches worth naming, with the app's own labels; monospace and auto bar icons are left out as noise. */
 private val FLAG_ITEMS = listOf(
-    Prefs.KEY_IOS_ICON_PACK to "iOS icon pack",
     Prefs.KEY_EFFECT_SNOW to "Snowfall",
     Prefs.KEY_CHATLIST_DIVIDER to "Row dividers",
     Prefs.KEY_SYSTEM_BARS_ENABLED to "Status bar",

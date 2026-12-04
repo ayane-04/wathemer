@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.GlassView
+import com.wathemer.app.hooks.screens.CallsScreen
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -319,7 +320,7 @@ internal fun frostCallActions(row: ViewGroup) {
         if (v.width < min || v.height < min) return
         if (abs(v.width - v.height) > v.width * 0.15f) return   // square only
         // ignorePadding: the ripple fills the whole disc, and an inset frost reads as a dot inside a hole.
-        runCatching { frost(v, allowSquare = true, ignorePadding = true) }
+        runCatching { frost(v, tintOverride = CallsScreen.discTint(v), allowSquare = true, ignorePadding = true) }
     }
     walk(row)
 }

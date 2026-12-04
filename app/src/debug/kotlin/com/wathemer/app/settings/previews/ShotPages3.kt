@@ -1,6 +1,7 @@
 // Debug only: the Liquid Glass, Extras, Themes, Store and Updates pages and the font picker held against shots 25 to 37 and 42, and the states those shots do not show.
 package com.wathemer.app.settings.previews
 
+import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -8,7 +9,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.InternalComposeUiApi
@@ -45,22 +49,34 @@ import com.wathemer.app.settings.pages.LiquidGlassPage
 import com.wathemer.app.settings.pages.LocalStoreSource
 import com.wathemer.app.settings.pages.NameDialogContent
 import com.wathemer.app.settings.pages.StoreContent
+import com.wathemer.app.settings.pages.StoreHave
+import com.wathemer.app.settings.pages.TAB_PACKS
+import com.wathemer.app.settings.pages.TAB_WALLPAPERS
 import com.wathemer.app.settings.pages.ThemesContent
 import com.wathemer.app.settings.pages.UpdatesContent
 import com.wathemer.app.settings.pages.UpdatesPage
 import com.wathemer.app.settings.pages.applyBody
+import com.wathemer.app.settings.pages.themeTab
 import com.wathemer.app.settings.prefs.FontLibrary
+import com.wathemer.app.settings.prefs.IconPackLibrary
+import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.ThemeDoc
 import com.wathemer.app.settings.prefs.ThemeLibrary
 import com.wathemer.app.settings.prefs.ThemeStoreRef
+import com.wathemer.app.settings.preview.LocalPreviewWallpaper
 import com.wathemer.app.settings.tonal.LocalPageHost
 import com.wathemer.app.settings.tonal.TonalColors
 import com.wathemer.app.settings.tonal.TonalDialog
 import com.wathemer.app.settings.tonal.TonalDialogSurface
 import com.wathemer.app.store.StoreIndex
+import com.wathemer.app.store.StoreItem
+import com.wathemer.app.store.StorePack
 import com.wathemer.app.store.StoreSession
 import com.wathemer.app.store.StoreTheme
+import com.wathemer.app.store.StoreWallpaper
 import com.wathemer.app.update.Release
+import com.wathemer.app.util.IconPacks
+import java.io.File
 
 private val GlassStack = listOf(Screen.CategoryList, Screen.LiquidGlass)
 
@@ -129,7 +145,7 @@ fun Shot00_GlassNeedsWallpaperOn() = PreviewHost(GlassStack) {
     LiquidGlassPage()
 }
 
-// iOS style off: the note leaves the tile and the rows close up.
+// New Glass Style off: the Edges row stops fading and Tab order lists WhatsApp's own order.
 @Preview(name = "00 glass ios off", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_GlassIosOff() = PreviewHost(GlassStack) {
@@ -138,7 +154,6 @@ fun Shot00_GlassIosOff() = PreviewHost(GlassStack) {
     LiquidGlassPage()
 }
 
-// Immersive Navbar on beside the iOS note: the tallest the page gets.
 @Preview(name = "00 glass immersive on", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_GlassImmersiveOn() = PreviewHost(GlassStack) {
@@ -343,7 +358,7 @@ fun Shot42_FontPicker() = PreviewHost(FontStack) { FontPickerRoute() }
 
 // ── States no shot shows: Extras and Fonts ──
 
-// Stock typeface: the Fonts row and the Typeface row say System default.
+// Stock typeface: System default on the Fonts row here and on the Typeface row of the Fonts page.
 @Preview(name = "00 extras stock", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_ExtrasStock() = PreviewHost(ExtrasStack) {
@@ -428,15 +443,38 @@ fun Shot00_FontsLargeFont() = PreviewHost(ExtrasStack + Screen.ExtrasFonts) { Ex
 @Composable
 fun Shot00_IconsOff() = PreviewHost(ExtrasStack + Screen.ExtrasIcons) {
     val host = LocalPageHost.current
-    remember { host.prefs.iosIconPack = false }
+    remember { host.prefs.iconPack = "" }
     ExtrasIconsPage()
+}
+
+@Preview(name = "00 icons chosen", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_IconsChosen() = PreviewHost(ExtrasStack + Screen.ExtrasIcons) {
+    val host = LocalPageHost.current
+    val base = LocalContext.current
+    val context = remember { withImportedPack(base, host.prefs) }
+    CompositionLocalProvider(LocalContext provides context) { ExtrasIconsPage() }
+}
+
+// A stand-in pack file has no picture, so Candy's cell shows its name.
+private fun withImportedPack(base: Context, prefs: Prefs): Context {
+    val root = File(System.getProperty("java.io.tmpdir"), "wt15/icons-${System.nanoTime()}")
+    val context = RootContext(base, File(root, "files").also { it.mkdirs() }, File(root, "cache").also { it.mkdirs() })
+    val entry = importedCopy(packOf("sample-candy"), 1)
+    IconPackLibrary.fileOf(context, entry).apply {
+        parentFile?.mkdirs()
+        writeBytes(ByteArray(1))
+    }
+    prefs.iconPacks = IconPacks.serializeImported(listOf(entry))
+    prefs.iconPack = entry.id
+    return context
 }
 
 @Preview(name = "00 fx on", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_FxOn() = PreviewHost(ExtrasStack + Screen.ExtrasEffects) {
     val host = LocalPageHost.current
-    remember { host.prefs.effectSnow = true }
+    remember { host.prefs.effectSnow = true; host.prefs.messageEffects = true; host.prefs.messageEffectsEveryTime = true }
     ExtrasEffectsPage()
 }
 
@@ -602,31 +640,47 @@ private fun ThemesSample(
     ThemesContent(slots, undo, busy, newer, onSave = {}, onOpenFile = {}, onUndo = {}, onOpenSlot = {})
 }
 
+// The tab, the see-all page and the open entry are held here as the route holds them, so a tap in a preview moves as it would on a phone.
 @Composable
 private fun StoreSample(
     view: StoreSession.View = sampleView(),
     index: StoreIndex? = view.loaded?.index,
-    theme: StoreTheme? = null,
-    category: String? = null,
-    saved: Map<String, ThemeLibrary.Slot> = emptyMap(),
-    downloads: Map<String, StoreSession.Download> = emptyMap(),
+    tab: String? = null,
+    seeAll: String? = null,
+    open: StoreItem? = null,
+    have: StoreHave = SampleHave,
+    downloads: Map<String, StoreSession.Download> = SampleDownloads,
+    sortMenuOpen: Boolean = false,
     source: SampleStoreSource = remember { SampleStoreSource() },
 ) {
-    CompositionLocalProvider(LocalStoreSource provides source) {
+    var shownTab by remember { mutableStateOf(tab) }
+    var shownSeeAll by remember { mutableStateOf(seeAll) }
+    var shownOpen by remember { mutableStateOf(open) }
+    // A wallpaper's page draws its Home and Chat over the seam, so the seam holds that wallpaper's own picture.
+    val seam = (shownOpen as? StoreWallpaper)?.let { source.picture(it.preview ?: it.thumb) } ?: LocalPreviewWallpaper.current
+    CompositionLocalProvider(LocalStoreSource provides source, LocalPreviewWallpaper provides seam) {
         StoreContent(
             view = view,
             index = index,
-            theme = theme,
-            category = category,
-            onCategory = {},
-            saved = saved,
+            tab = shownTab,
+            onTab = { shownTab = it; shownSeeAll = null },
+            seeAll = shownSeeAll,
+            onSeeAll = { shownSeeAll = it },
+            open = shownOpen,
+            onOpen = { shownOpen = it },
+            have = have,
             downloads = downloads,
-            onOpen = {},
-            onBack = {},
+            onBack = {
+                when {
+                    shownOpen != null -> shownOpen = null
+                    else -> shownSeeAll = null
+                }
+            },
             onRefresh = {},
             onGet = {},
             onApply = {},
             onCancel = {},
+            sortMenuOpen = sortMenuOpen,
         )
     }
 }
@@ -635,17 +689,15 @@ private fun StoreSample(
 @Composable
 fun Shot35_Themes() = PreviewHost(ThemesStack) { ThemesSample() }
 
-// The list over three themes, as the fixture's catalogue gives them, with every picture drawn on the spot.
+// The Colours tab over the boards' catalogue, Star Atlas saved, with every picture drawn on the spot.
 @Preview(name = "36 store", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot36_Store() = PreviewHost(StoreStack) { StoreSample(sampleView(sampleIndex(MockupThemes))) }
+fun Shot36_Store() = PreviewHost(StoreStack) { StoreSample() }
 
 // The route over the fixture's prefs: the cached release is this build's own, so the row reads Up to date and no check is asked for.
 @Preview(name = "37 updates", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot37_Updates() = PreviewHost(UpdatesStack) { UpdatesPage() }
-
-private val MockupThemes = SampleStoreThemes.map { it.copy(category = "colours") }
 
 // ── States no shot shows: Saved themes ──
 
@@ -673,7 +725,7 @@ fun Shot00_ThemesBusyFull() = PreviewHost(ThemesStack) { ThemesSample(busy = tru
 @Composable
 fun Shot00_ThemesLines() = PreviewHost(ThemesStack) { ThemesSample(slots = SampleLineSlots, undo = null, newer = { it.doc.store?.id == "sakura" }) }
 
-// The longest name the format keeps, with the longest line: the row wraps its summary to two lines and keeps the lead whole.
+// A very long name with the longest line: the row wraps its summary to two lines and keeps the lead whole.
 @Preview(name = "00 themes long name", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_ThemesLongName() = PreviewHost(ThemesStack) {
@@ -800,7 +852,7 @@ fun Shot00_ThemeDelete() = PreviewHost(ThemesStack) {
 @Composable
 fun Shot00_ThemeUndo() = PreviewHost(ThemesStack) {
     ThemesSample()
-    ConfirmDialog("Undo the last change?", "Goes back to before the last theme. Works once.", "Undo", {}, {})
+    ConfirmDialog("Undo the last change?", "Goes back to before the last theme or wallpaper. Works once.", "Undo", {}, {})
 }
 
 @Preview(name = "00 theme notes", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
@@ -824,245 +876,496 @@ private fun NameSample(title: String, initial: String, confirmLabel: String, loo
     }
 }
 
-// ── States no shot shows: the Theme store list ──
+// ── States no shot shows: the Theme store's tabs ──
 
-// The second category of the catalogue, with the one theme that is in it.
+// The longest name and author the catalogue keeps.
+private const val LongStoreName = "Herbarium, pressed between two pages of an atlas"
+private const val LongAuthor = "An author whose handle runs to the limit"
+
+// A window tall enough for a whole page; PhoneHeight keeps what a page sizes from the screen at a phone's.
+private const val PAGE_TALL = "spec:width=412dp,height=1500dp,dpi=320"
+
+// A card in each state: behind the store, at 42%, saved, too new, and the longest name, then a plain one.
+private val ColourStates = sampleIndex(
+    SampleStoreThemes.map {
+        when (it.id) {
+            "phosphor" -> it.copy(version = 2)
+            "riso" -> it.copy(usable = false)
+            "herbarium" -> it.copy(name = LongStoreName)
+            else -> it
+        }
+    },
+)
+
+private val ColourHave = StoreHave(themes = mapOf("phosphor" to savedCopy(themeOf("phosphor"), 1, 11), "star-atlas" to savedCopy(themeOf("star-atlas"), 1, 12)))
+
+private val ColourDownloads = mapOf(themeOf("orchard").key to runningAt(themeOf("orchard"), 42))
+
+@Composable
+private fun ColourStatesSample() = StoreSample(sampleView(ColourStates), have = ColourHave, downloads = ColourDownloads)
+
+@Preview(name = "00 store colours states", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreColoursStates() = PreviewHost(StoreStack) { ColourStatesSample() }
+
+// The Sort menu open at first composition, the sort in force ticked.
+@Preview(name = "00 store colours sort", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreColoursSort() = PreviewHost(StoreStack) { StoreSample(sortMenuOpen = true) }
+
+@Preview(name = "00 store colours large font", widthDp = 412, heightDp = 1400, fontScale = 2f, device = TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreColoursLargeFont() = PreviewHost(StoreStack) { PhoneHeight { ColourStatesSample() } }
+
+@Preview(name = "00 store colours short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreColoursShort() = PreviewHost(StoreStack) { ColourStatesSample() }
+
+// Ten themes: two rows of three, Obsidian saved, Molten at 42%, and Show 4 more under them.
 @Preview(name = "00 store glass", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreGlass() = PreviewHost(StoreStack) { StoreSample(category = "glass") }
+fun Shot00_StoreGlass() = PreviewHost(StoreStack) { StoreSample(tab = themeTab("glass")) }
 
-private val StateThemes = listOf(
-    sampleTheme("t-plain", "Plain", "WaThemer", "colours"),
-    sampleTheme("t-marks", "Everything", "ayane-04", "colours", setOf("wallpaper", "font", "glass")),
-    sampleTheme("t-saved", "Saved copy", "WaThemer", "colours", setOf("wallpaper")),
-    sampleTheme("t-update", "Has an update", "WaThemer", "colours", version = 2),
-    sampleTheme("t-run", "Downloading", "WaThemer", "colours"),
-    sampleTheme("t-run0", "Size unknown", "WaThemer", "colours"),
-    sampleTheme("t-newer", "Needs a newer WaThemer", "WaThemer", "colours", setOf("glass"), usable = false),
-    sampleTheme("t-long", "A theme name as long as the store allows one to be", "An author with a long handle indeed", "colours", setOf("wallpaper", "font", "glass")),
-)
-
-private val StateSaved = mapOf(
-    "t-saved" to savedCopy(StateThemes[2], 1, 11),
-    "t-update" to savedCopy(StateThemes[3], 1, 12),
-)
-
-private val StateDownloads = mapOf(
-    "t-run" to StoreSession.Download.Running(42L, 100L),
-    "t-run0" to StoreSession.Download.Running(0L, 0L),
-)
-
-// Every tile line: nothing, the marks, Saved, Update, a percentage, Downloading with no size, and Needs a newer WaThemer; one long name.
-@Preview(name = "00 store states", widthDp = 412, heightDp = 1900, device = "spec:width=412dp,height=1900dp,dpi=320", showBackground = true, backgroundColor = 0xFF0A0A0A)
+// Show 4 more tapped as a finger taps it: all ten, and nothing left to show.
+@Preview(name = "00 store glass more", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreStates() = PreviewHost(StoreStack) {
-    StoreSample(sampleView(sampleIndex(StateThemes)), saved = StateSaved, downloads = StateDownloads)
+fun Shot00_StoreGlassMore() = PreviewHost(StoreStack) {
+    TapText("Show 4 more")
+    PhoneHeight { StoreSample(tab = themeTab("glass")) }
 }
 
-@Preview(name = "00 store large font", widthDp = 412, heightDp = 1400, fontScale = 2f, device = TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 store new glass", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreLargeFont() = PreviewHost(StoreStack) { StoreSample(sampleView(sampleIndex(StateThemes)), saved = StateSaved, downloads = StateDownloads) }
+fun Shot00_StoreNewGlass() = PreviewHost(StoreStack) { StoreSample(tab = themeTab("newglass")) }
 
-@Preview(name = "00 store short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// A tab kept from before whose category has left the catalogue: the strip opens on its first tab.
+@Preview(name = "00 store tab gone", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreShort() = PreviewHost(StoreStack) { StoreSample(sampleView(sampleIndex(MockupThemes))) }
+fun Shot00_StoreTabGone() = PreviewHost(StoreStack) { StoreSample(tab = themeTab("gone")) }
+
+// Four shelves, Neon first, each with See all.
+@Preview(name = "00 store wallpapers", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapers() = PreviewHost(StoreStack) { StoreSample(tab = TAB_WALLPAPERS) }
+
+// Every shelf in one window, sized as on a phone.
+@Preview(name = "00 store wallpapers tall", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapersTall() = PreviewHost(StoreStack) { PhoneHeight { StoreSample(tab = TAB_WALLPAPERS) } }
+
+// Scrolled through the list's own scroll action to Anime, the third shelf, so Anime and Landscapes are in view.
+@Preview(name = "00 store wallpapers scrolled", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapersScrolled() = PreviewHost(StoreStack) {
+    ScrollList(2)
+    StoreSample(tab = TAB_WALLPAPERS)
+}
+
+// A card in each state: on Neon saved, behind the store, at 42% and too new; on Paper a download with no size known.
+private val WallpaperStates = sampleIndex(
+    wallpapers = SampleWallpapers.map {
+        when (it.id) {
+            "gamma-burst" -> it.copy(version = 2)
+            "obsidian" -> it.copy(usable = false)
+            else -> it
+        }
+    },
+)
+
+private val WallpaperHave = StoreHave(wallpapers = mapOf("abyss" to 1, "gamma-burst" to 1))
+
+private val WallpaperDownloads = mapOf(
+    wallpaperOf("liquid-chrome").key to runningAt(wallpaperOf("liquid-chrome"), 42),
+    wallpaperOf("herbarium").key to StoreSession.Download.Running(0L, 0L),
+)
+
+@Composable
+private fun WallpaperStatesSample() = StoreSample(sampleView(WallpaperStates), tab = TAB_WALLPAPERS, have = WallpaperHave, downloads = WallpaperDownloads)
+
+@Preview(name = "00 store wallpapers states", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapersStates() = PreviewHost(StoreStack) { WallpaperStatesSample() }
+
+@Preview(name = "00 store wallpapers large font", widthDp = 412, heightDp = 1400, fontScale = 2f, device = TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapersLargeFont() = PreviewHost(StoreStack) { PhoneHeight { WallpaperStatesSample() } }
+
+@Preview(name = "00 store wallpapers short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpapersShort() = PreviewHost(StoreStack) { WallpaperStatesSample() }
+
+// See all on Paper: its five on the sorted page, the bar named for the shelf.
+@Preview(name = "00 store see all paper", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreSeeAllPaper() = PreviewHost(StoreStack) { StoreSample(tab = TAB_WALLPAPERS, seeAll = "paper") }
+
+@Preview(name = "00 store see all paper sort", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreSeeAllPaperSort() = PreviewHost(StoreStack) { StoreSample(tab = TAB_WALLPAPERS, seeAll = "paper", sortMenuOpen = true) }
+
+// As Explore opens it: In use names Default, then Line, Solid and Pixel.
+@Preview(name = "00 store packs", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePacks() = PreviewHost(StoreStack) { StoreSample(tab = TAB_PACKS) }
+
+// Candy chosen, so In use names it and so does its card; the others kept, behind the store, at 42% and too new.
+private val PackStates = sampleIndex(
+    packs = SamplePacks.map {
+        when (it.id) {
+            "sample-linecolour" -> it.copy(version = 2)
+            "sample-pixel" -> it.copy(usable = false)
+            else -> it
+        }
+    },
+)
+
+private val PackHave = StoreHave(
+    packs = listOf(
+        importedCopy(packOf("sample-candy"), 1, 21),
+        importedCopy(packOf("sample-cleanlight"), 1, 22),
+        importedCopy(packOf("sample-linecolour"), 1, 23),
+    ).associateBy { it.id },
+    packInUse = "sample-candy",
+    packInUseName = "Candy",
+)
+
+private val PackDownloads = mapOf(packOf("sample-solid").key to runningAt(packOf("sample-solid"), 42))
+
+@Preview(name = "00 store packs states", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePacksStates() = PreviewHost(StoreStack) {
+    StoreSample(sampleView(PackStates), tab = TAB_PACKS, have = PackHave, downloads = PackDownloads)
+}
+
+// No pack chosen: In use reads Default.
+@Preview(name = "00 store packs default", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePacksDefault() = PreviewHost(StoreStack) { StoreSample(tab = TAB_PACKS, have = StoreHave()) }
+
+@Preview(name = "00 store see all line", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreSeeAllLine() = PreviewHost(StoreStack) { StoreSample(tab = TAB_PACKS, seeAll = "line") }
 
 // ── States no shot shows: what the store says about itself, one line each ──
 
-private fun mockupView(status: StoreSession.Status, index: StoreIndex? = sampleIndex(MockupThemes)) = sampleView(index, status)
+private fun statusView(status: StoreSession.Status, index: StoreIndex? = sampleIndex()) = sampleView(index, status)
 
 // The catalogue is signed for a newer app: no list, only the line.
 @Preview(name = "00 store newer schema", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreNewerSchema() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.NewerSchema), index = null) }
+fun Shot00_StoreNewerSchema() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.NewerSchema), index = null) }
 
 @Preview(name = "00 store not available", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreNotAvailable() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.NotAvailable)) }
+fun Shot00_StoreNotAvailable() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.NotAvailable)) }
 
 @Preview(name = "00 store busy", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreBusy() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Busy)) }
+fun Shot00_StoreBusy() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Busy)) }
 
 // Nothing cached: the line and no list.
 @Preview(name = "00 store unreachable", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreUnreachable() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Unreachable, null)) }
+fun Shot00_StoreUnreachable() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Unreachable, null)) }
 
 // A cached list: the line names its day and the list stays.
 @Preview(name = "00 store unreachable cached", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreUnreachableCached() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Unreachable)) }
+fun Shot00_StoreUnreachableCached() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Unreachable)) }
 
 @Preview(name = "00 store unverified", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreUnverified() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Unverified, null)) }
+fun Shot00_StoreUnverified() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Unverified, null)) }
 
 @Preview(name = "00 store unverified cached", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreUnverifiedCached() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Unverified)) }
+fun Shot00_StoreUnverifiedCached() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Unverified)) }
 
 // Opened with nothing cached yet: Loading, and no list.
 @Preview(name = "00 store loading", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreLoading() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Idle, null)) }
+fun Shot00_StoreLoading() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Idle, null)) }
 
 @Preview(name = "00 store checking", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreChecking() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Checking, null)) }
+fun Shot00_StoreChecking() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Checking, null)) }
 
 // A list past its expiry: the line says when it was made.
 @Preview(name = "00 store expired", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreExpired() = PreviewHost(StoreStack) {
-    StoreSample(mockupView(StoreSession.Status.Idle, sampleIndex(MockupThemes, expires = "2020-01-01")))
-}
+fun Shot00_StoreExpired() = PreviewHost(StoreStack) { StoreSample(statusView(StoreSession.Status.Idle, sampleIndex(expires = "2020-01-01"))) }
 
 // Past its expiry with a date that does not parse: the line falls back to a plain one.
 @Preview(name = "00 store expired no date", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StoreExpiredNoDate() = PreviewHost(StoreStack) {
-    StoreSample(mockupView(StoreSession.Status.Idle, sampleIndex(MockupThemes, expires = "2020-01-01", generated = "")))
+    StoreSample(statusView(StoreSession.Status.Idle, sampleIndex(expires = "2020-01-01", generated = "")))
 }
 
+// Nothing of any kind in the catalogue: no strip, only the line.
 @Preview(name = "00 store empty", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreEmpty() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Idle, sampleIndex(emptyList()))) }
+fun Shot00_StoreEmpty() = PreviewHost(StoreStack) {
+    StoreSample(statusView(StoreSession.Status.Idle, sampleIndex(emptyList(), emptyList(), emptyList())))
+}
 
-// A category with no theme in it: the tabs stay and the line names the category.
-@Preview(name = "00 store empty category", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// Themes and nothing else: the strip holds the three theme tabs alone.
+@Preview(name = "00 store themes only", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StoreEmptyCategory() = PreviewHost(StoreStack) { StoreSample(mockupView(StoreSession.Status.Idle), category = "glass") }
+fun Shot00_StoreThemesOnly() = PreviewHost(StoreStack) {
+    StoreSample(statusView(StoreSession.Status.Idle, sampleIndex(wallpapers = emptyList(), packs = emptyList())))
+}
 
-// ── States no shot shows: one theme's page ──
-
-private val PageTheme = sampleTheme("blood-city", "Blood City", "WaThemer", "colours", setOf("wallpaper", "font", "glass"), version = 2)
-
-// The window's height is the screen height the page sizes its pictures from, so PageSample pins it to a phone's.
-private const val PAGE_TALL = "spec:width=412dp,height=1500dp,dpi=320"
-
+// Wallpapers and nothing else: one tab, and its shelves.
+@Preview(name = "00 store wallpapers only", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-private fun PageSample(
-    theme: StoreTheme = PageTheme,
-    saved: ThemeLibrary.Slot? = null,
-    download: StoreSession.Download? = null,
-    source: SampleStoreSource = remember { SampleStoreSource() },
-    screenHeightDp: Int = 915,
-) {
-    val configuration = Configuration(LocalConfiguration.current).apply { this.screenHeightDp = screenHeightDp }
-    CompositionLocalProvider(LocalConfiguration provides configuration) {
-        StoreSample(
-            view = sampleView(sampleIndex(listOf(theme))),
-            theme = theme,
-            saved = saved?.let { mapOf(theme.id to it) }.orEmpty(),
-            downloads = download?.let { mapOf(theme.id to it) }.orEmpty(),
-            source = source,
-        )
+fun Shot00_StoreWallpapersOnly() = PreviewHost(StoreStack) {
+    StoreSample(statusView(StoreSession.Status.Idle, sampleIndex(themes = emptyList(), packs = emptyList())))
+}
+
+// ── States no shot shows: an entry's page ──
+
+// The catalogue with [item] in the place of its kind and id, so the page and the shelf under it agree.
+private fun indexWith(item: StoreItem): StoreIndex {
+    val base = sampleIndex()
+    fun <T : StoreItem> List<T>.swapIn(entry: T): List<T> = if (any { it.id == entry.id }) map { if (it.id == entry.id) entry else it } else this + entry
+    return when (item) {
+        is StoreTheme -> base.copy(themes = base.themes.swapIn(item))
+        is StorePack -> base.copy(packs = base.packs.swapIn(item))
+        is StoreWallpaper -> base.copy(wallpapers = base.wallpapers.swapIn(item))
     }
 }
 
-// Not saved: the screenshots with their dots, the contents (three chips and the rest behind one), the facts, Get and the preview card.
-@Preview(name = "00 store page get", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// One entry's page over the boards' catalogue, the screen as tall as a phone's whatever the window.
 @Composable
-fun Shot00_StorePageGet() = PreviewHost(StoreStack) { PageSample() }
+private fun ItemSample(
+    item: StoreItem,
+    have: StoreHave = SampleHave,
+    downloads: Map<String, StoreSession.Download> = SampleDownloads,
+    source: SampleStoreSource = remember { SampleStoreSource() },
+    screenHeightDp: Int = 915,
+) {
+    PhoneHeight(screenHeightDp) {
+        StoreSample(sampleView(indexWith(item)), open = item, have = have, downloads = downloads, source = source)
+    }
+}
 
-// The Chat tab of the preview card, tapped as a finger taps it.
+// Board 7's theme, the store a version ahead of it, and the older copy saved.
+private val PageTheme = themeOf("lantern-street")
+private val PageThemeNewer = PageTheme.copy(version = 2)
+private val PageThemeSaved = StoreHave(themes = mapOf(PageTheme.id to savedCopy(PageTheme, 1)))
+
+// Not saved: the screenshots, the facts, the contents behind "+N more", and Get pinned at the foot.
+@Preview(name = "00 store page get", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePageGet() = PreviewHost(StoreStack) { ItemSample(PageTheme) }
+
+// The whole page: Home and Chat over this phone's settings, and More in Liquid Glass with Obsidian saved and Molten at 42%.
+@Preview(name = "00 store page get tall", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePageGetTall() = PreviewHost(StoreStack) { ItemSample(PageTheme) }
+
+// The Chat side of the preview, tapped as a finger taps it.
 @Preview(name = "00 store page chat", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StorePageChat() = PreviewHost(StoreStack) {
     TapText("Chat")
-    PageSample()
+    ItemSample(PageTheme)
 }
 
-// The "+5 more" chip tapped: every item shows and the chip is gone.
-@Preview(name = "00 store page chips", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// The "+N more" chip tapped: every item shows and the chip is gone.
+@Preview(name = "00 store page chips", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StorePageChips() = PreviewHost(StoreStack) {
-    TapText("+5 more")
-    PageSample()
+    TapFirst { texts -> texts.any { it.startsWith("+") && it.endsWith(" more") } }
+    ItemSample(PageTheme)
 }
 
-// An older copy is saved: Update, and the version held.
-@Preview(name = "00 store page update", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// An older copy is saved: Update, and the version held under it.
+@Preview(name = "00 store page update", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageUpdate() = PreviewHost(StoreStack) { PageSample(saved = savedCopy(PageTheme, 1)) }
+fun Shot00_StorePageUpdate() = PreviewHost(StoreStack) { ItemSample(PageThemeNewer, have = PageThemeSaved) }
 
 // The current copy is saved: Apply.
-@Preview(name = "00 store page apply", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 store page apply", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageApply() = PreviewHost(StoreStack) { PageSample(saved = savedCopy(PageTheme, 2)) }
+fun Shot00_StorePageApply() = PreviewHost(StoreStack) { ItemSample(PageTheme, have = PageThemeSaved) }
 
 // A download running: the bar, the percentage and Cancel in place of the action.
-@Preview(name = "00 store page running", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 store page running", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageRunning() = PreviewHost(StoreStack) { PageSample(download = StoreSession.Download.Running(42L, 100L)) }
+fun Shot00_StorePageRunning() = PreviewHost(StoreStack) { ItemSample(PageTheme, downloads = mapOf(PageTheme.key to runningAt(PageTheme, 42))) }
 
 // A theme this build cannot read: the line and no button.
-@Preview(name = "00 store page not usable", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 store page not usable", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageNotUsable() = PreviewHost(StoreStack) { PageSample(theme = PageTheme.copy(usable = false)) }
+fun Shot00_StorePageNotUsable() = PreviewHost(StoreStack) { ItemSample(PageTheme.copy(usable = false)) }
 
-// No screenshots, no description and no header: the thumbnail is the one page, there are no dots, and the chips are the catalogue's marks.
+// No screenshots, no description and no header: the thumbnail is the one picture, and the chips are the catalogue's marks.
 @Preview(name = "00 store page bare", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StorePageBare() = PreviewHost(StoreStack) {
-    PageSample(theme = sampleTheme("bare", "Bare", "WaThemer", "colours", setOf("font", "glass"), shots = 0, description = ""), source = SampleStoreSource { null })
+    val bare = sampleTheme("bare", "Bare", "colours", carries = setOf("font", "glass"), shots = 0)
+    ItemSample(bare, source = remember { SampleStoreSource { null } })
 }
 
 // A header with colours alone: one chip, and no "+N more".
-@Preview(name = "00 store page one chip", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 store page one chip", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageOneChip() = PreviewHost(StoreStack) { PageSample(source = SampleStoreSource { plainDoc(it.name) }) }
+fun Shot00_StorePageOneChip() = PreviewHost(StoreStack) { ItemSample(PageTheme, source = remember { SampleStoreSource { plainDoc(it.name) } }) }
 
-// The longest name a theme may have in the bar, and the longest author in the page.
-@Preview(name = "00 store page long name", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+// The longest name a theme may have in the bar and the page, and the longest author.
+@Preview(name = "00 store page long name", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageLongName() = PreviewHost(StoreStack) {
-    PageSample(theme = sampleTheme("long", "A theme name as long as the store allows one to be", "An author with a long handle indeed", "colours", setOf("font")))
-}
+fun Shot00_StorePageLongName() = PreviewHost(StoreStack) { ItemSample(themeOf("herbarium").copy(name = LongStoreName, author = LongAuthor)) }
 
 @Preview(name = "00 store page large font", widthDp = 412, heightDp = 2600, fontScale = 2f, device = "spec:width=412dp,height=2600dp,dpi=320", showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageLargeFont() = PreviewHost(StoreStack) { PageSample() }
+fun Shot00_StorePageLargeFont() = PreviewHost(StoreStack) { ItemSample(PageTheme) }
 
-// A short phone: the page scrolls under its bar.
+// A short phone: the page scrolls under its bar and the action stays pinned.
 @Preview(name = "00 store page short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_StorePageShort() = PreviewHost(StoreStack) { PageSample(screenHeightDp = 640) }
+fun Shot00_StorePageShort() = PreviewHost(StoreStack) { ItemSample(PageTheme, screenHeightDp = 640) }
 
-// ── States no shot shows: the store's dialogs, in their windows over its page ──
+// Board 9's pack.
+private val PagePack = packOf("sample-candy")
 
+// This phone's copy of it at a store version, 0 for one picked from a file, chosen or not.
+private fun packHave(version: Int, inUse: Boolean = false) = StoreHave(
+    packs = mapOf(PagePack.id to importedCopy(PagePack, version)),
+    packInUse = if (inUse) PagePack.id else IconPacks.DEFAULT,
+    packInUseName = if (inUse) PagePack.name else "Default",
+)
+
+// Not fetched: its pictures, the facts, More icon packs, and Get.
+@Preview(name = "00 store pack get", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackGet() = PreviewHost(StoreStack) { ItemSample(PagePack) }
+
+@Preview(name = "00 store pack get tall", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackGetTall() = PreviewHost(StoreStack) { ItemSample(PagePack) }
+
+// Fetched and not chosen: Apply.
+@Preview(name = "00 store pack apply", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackApply() = PreviewHost(StoreStack) { ItemSample(PagePack, have = packHave(1)) }
+
+// Fetched and chosen: In use.
+@Preview(name = "00 store pack in use", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackInUse() = PreviewHost(StoreStack) { ItemSample(PagePack, have = packHave(1, inUse = true)) }
+
+// An older copy in use: Update, and the version held under it.
+@Preview(name = "00 store pack update", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackUpdate() = PreviewHost(StoreStack) { ItemSample(PagePack.copy(version = 2), have = packHave(1, inUse = true)) }
+
+// The same pack picked from a file before the store had it: a copy with no version to name.
+@Preview(name = "00 store pack from file", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackFromFile() = PreviewHost(StoreStack) { ItemSample(PagePack, have = packHave(0)) }
+
+@Preview(name = "00 store pack running", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StorePackRunning() = PreviewHost(StoreStack) { ItemSample(PagePack, downloads = mapOf(PagePack.key to runningAt(PagePack, 42))) }
+
+// Board 8's wallpaper.
+private val PageWallpaper = wallpaperOf("abyss")
+
+// Not fetched: the picture, Home and Chat over this phone's own colours, the facts, More in Neon, and Get.
+@Preview(name = "00 store wallpaper get", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperGet() = PreviewHost(StoreStack) { ItemSample(PageWallpaper) }
+
+@Preview(name = "00 store wallpaper get tall", widthDp = 412, heightDp = 1500, device = PAGE_TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperGetTall() = PreviewHost(StoreStack) { ItemSample(PageWallpaper) }
+
+// Fetched: Apply.
+@Preview(name = "00 store wallpaper apply", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperApply() = PreviewHost(StoreStack) { ItemSample(PageWallpaper, have = StoreHave(wallpapers = mapOf(PageWallpaper.id to 1))) }
+
+// An older copy kept: Update, and the version held under it.
+@Preview(name = "00 store wallpaper update", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperUpdate() = PreviewHost(StoreStack) {
+    ItemSample(PageWallpaper.copy(version = 2), have = StoreHave(wallpapers = mapOf(PageWallpaper.id to 1)))
+}
+
+@Preview(name = "00 store wallpaper running", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperRunning() = PreviewHost(StoreStack) {
+    ItemSample(PageWallpaper, downloads = mapOf(PageWallpaper.key to runningAt(PageWallpaper, 42)))
+}
+
+// Riso carries a Dim of 25: Home and Chat draw it under that Dim.
+@Preview(name = "00 store wallpaper dim", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperDim() = PreviewHost(StoreStack) { ItemSample(wallpaperOf("riso")) }
+
+// The catalogue gave no pixel size: the facts line leaves it out.
+@Preview(name = "00 store wallpaper no size", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperNoSize() = PreviewHost(StoreStack) { ItemSample(wallpaperOf("blood-city").copy(width = 0, height = 0)) }
+
+@Preview(name = "00 store wallpaper large font", widthDp = 412, heightDp = 2000, fontScale = 2f, device = "spec:width=412dp,height=2000dp,dpi=320", showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperLargeFont() = PreviewHost(StoreStack) { ItemSample(PageWallpaper) }
+
+@Preview(name = "00 store wallpaper short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_StoreWallpaperShort() = PreviewHost(StoreStack) { ItemSample(PageWallpaper, screenHeightDp = 640) }
+
+// ── States no shot shows: the store's dialogs, in their windows over the page that asks ──
+
+// Apply on a saved theme's page: the confirm the route opens, with the body its header gives.
 @Preview(name = "00 store apply", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StoreApply() = PreviewHost(StoreStack) {
-    StoreSample(mockupView(StoreSession.Status.Idle))
-    val doc = richDoc(PageTheme.name)
+    ItemSample(PageTheme, have = PageThemeSaved)
+    val doc = storeDoc(PageTheme)
     ConfirmDialog("Apply ${doc.name}?", applyBody(doc), "Apply", {}, {})
 }
 
+// Update over an older saved copy: the body names the version it replaces.
 @Preview(name = "00 store update", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StoreUpdate() = PreviewHost(StoreStack) {
-    StoreSample(mockupView(StoreSession.Status.Idle))
+    ItemSample(PageThemeNewer, have = PageThemeSaved)
     ConfirmDialog("Update ${PageTheme.name}?", "Replaces version 1.", "Update", {}, {})
 }
 
+// Update over a copy picked from a file, which has no version to name.
 @Preview(name = "00 store update no copy", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_StoreUpdateNoCopy() = PreviewHost(StoreStack) {
-    StoreSample(mockupView(StoreSession.Status.Idle))
-    ConfirmDialog("Update ${PageTheme.name}?", "Replaces your saved copy.", "Update", {}, {})
+    ItemSample(PagePack, have = packHave(0))
+    ConfirmDialog("Update ${PagePack.name}?", "Replaces your saved copy.", "Update", {}, {})
+}
+
+/** Gives [content] a phone's screen height, so a window made taller to show more does not grow what a page sizes from the screen. */
+@Composable
+private fun PhoneHeight(heightDp: Int = 915, content: @Composable () -> Unit) {
+    val configuration = Configuration(LocalConfiguration.current).apply { screenHeightDp = heightDp }
+    CompositionLocalProvider(LocalConfiguration provides configuration, content = content)
 }
 
 /** Taps the control that shows [label] once the page has composed, through the semantics tree. */
+@Composable
+private fun TapText(label: String) = TapFirst { label in it }
+
+/** Taps the first control whose texts pass [test] once the page has composed, through the semantics tree. */
 @OptIn(InternalComposeUiApi::class)
 @Composable
-private fun TapText(label: String) {
+private fun TapFirst(test: (List<String>) -> Boolean) {
     val view = LocalView.current
     LaunchedEffect(Unit) {
         fun SemanticsNode.find(): SemanticsNode? {
             val texts = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-            if (label in texts && config.getOrNull(SemanticsActions.OnClick) != null) return this
+            if (test(texts) && config.getOrNull(SemanticsActions.OnClick) != null) return this
             return children.firstNotNullOfOrNull { it.find() }
         }
         // One frame does not always have the control in the tree, so it looks again on each of the first few.
@@ -1072,6 +1375,30 @@ private fun TapText(label: String) {
             val node = root.find()
             if (node != null) {
                 node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                return@LaunchedEffect
+            }
+        }
+    }
+}
+
+/** Scrolls the page's vertical list to item [index] once it has composed, through the semantics tree. */
+@OptIn(InternalComposeUiApi::class)
+@Composable
+private fun ScrollList(index: Int) {
+    val view = LocalView.current
+    LaunchedEffect(Unit) {
+        fun SemanticsNode.find(): SemanticsNode? {
+            if (config.getOrNull(SemanticsActions.ScrollToIndex) != null && config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null) {
+                return this
+            }
+            return children.firstNotNullOfOrNull { it.find() }
+        }
+        repeat(4) {
+            withFrameNanos { }
+            val root = (view as? RootForTest)?.semanticsOwner?.rootSemanticsNode ?: return@LaunchedEffect
+            val node = root.find()
+            if (node != null) {
+                node.config.getOrNull(SemanticsActions.ScrollToIndex)?.action?.invoke(index)
                 return@LaunchedEffect
             }
         }

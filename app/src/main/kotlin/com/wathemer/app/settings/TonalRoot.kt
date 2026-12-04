@@ -53,6 +53,7 @@ import com.wathemer.app.settings.pages.ChatPage
 import com.wathemer.app.settings.pages.ChatQuotePage
 import com.wathemer.app.settings.pages.ChatTickStylesPage
 import com.wathemer.app.settings.pages.ChatTicksPage
+import com.wathemer.app.settings.pages.ChatThemesRoute
 import com.wathemer.app.settings.pages.ChatTrayPage
 import com.wathemer.app.settings.pages.ChatWallpapersRoute
 import com.wathemer.app.settings.pages.ColoursPage
@@ -66,6 +67,7 @@ import com.wathemer.app.settings.pages.GlassAdvancedPage
 import com.wathemer.app.settings.pages.GlassEdgesPage
 import com.wathemer.app.settings.pages.GlassEffectsPage
 import com.wathemer.app.settings.pages.GlassSurfacePage
+import com.wathemer.app.settings.pages.GlassScreensPage
 import com.wathemer.app.settings.pages.GlassTabOrderPage
 import com.wathemer.app.settings.pages.HomeBottomNavPage
 import com.wathemer.app.settings.pages.HomeChatListPage
@@ -75,16 +77,21 @@ import com.wathemer.app.settings.pages.HomeMiniFabPage
 import com.wathemer.app.settings.pages.HomeSearchBarPage
 import com.wathemer.app.settings.pages.HomescreenPage
 import com.wathemer.app.settings.pages.LiquidGlassPage
+import com.wathemer.app.settings.pages.PhotoThemeRoute
 import com.wathemer.app.settings.pages.RootPage
+import com.wathemer.app.settings.pages.ScreensAreaPage
 import com.wathemer.app.settings.pages.SearchOverlay
 import com.wathemer.app.settings.pages.SelectionModePage
 import com.wathemer.app.settings.pages.StatusBarPage
 import com.wathemer.app.settings.pages.StorePage
+import com.wathemer.app.settings.pages.TAB_PACKS
+import com.wathemer.app.settings.pages.TAB_WALLPAPERS
 import com.wathemer.app.settings.pages.ThemesRoute
 import com.wathemer.app.settings.pages.UnreadBadgesPage
 import com.wathemer.app.settings.pages.UpdatesPage
 import com.wathemer.app.settings.pages.WallpaperRoute
 import com.wathemer.app.settings.pages.pendingChatRequest
+import com.wathemer.app.settings.pages.pendingChatThemeRequest
 import com.wathemer.app.settings.pages.pendingThemeFile
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.preview.LocalThemeSnapshot
@@ -110,6 +117,14 @@ internal fun TonalRoot(nav: NavController, prefs: Prefs, importWarn: Boolean, me
         if (pending != null && nav.current != Screen.ChatWallpapers) {
             host.searching = false
             nav.replaceAll(listOf(Screen.CategoryList, Screen.Wallpaper, Screen.ChatWallpapers))
+        }
+    }
+    // The same for the chat menu's theme item: it lands on Chat themes, beside Chat wallpapers.
+    val pendingChatTheme by pendingChatThemeRequest
+    LaunchedEffect(pendingChatTheme) {
+        if (pendingChatTheme != null && nav.current != Screen.ChatThemes) {
+            host.searching = false
+            nav.replaceAll(listOf(Screen.CategoryList, Screen.Wallpaper, Screen.ChatThemes))
         }
     }
     val pendingTheme by pendingThemeFile
@@ -159,7 +174,7 @@ internal fun TonalRoot(nav: NavController, prefs: Prefs, importWarn: Boolean, me
                 PageSwitch(nav)
                 if (host.searching) SearchOverlay(onClose = { host.searching = false })
             }
-            TonalSnackbarHost(messages, Modifier.align(Alignment.BottomCenter))
+            TonalSnackbarHost(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = host.messageLift))
         }
         RestartBar(onMessage = { messages.show(it) })
     }
@@ -211,6 +226,7 @@ private fun Route(screen: Screen) {
         Screen.GlobalColorsUnread  -> UnreadBadgesPage()
         Screen.GlobalColorsToolbar -> SelectionModePage()
         Screen.StatusBar           -> StatusBarPage()
+        Screen.ColoursPhoto        -> PhotoThemeRoute()
 
         Screen.Homescreen          -> HomescreenPage()
         Screen.HomeChatList        -> HomeChatListPage()
@@ -235,6 +251,7 @@ private fun Route(screen: Screen) {
 
         Screen.Wallpaper           -> WallpaperRoute()
         Screen.ChatWallpapers      -> ChatWallpapersRoute()
+        Screen.ChatThemes          -> ChatThemesRoute()
 
         Screen.LiquidGlass         -> LiquidGlassPage()
         Screen.GlassSurface        -> GlassSurfacePage()
@@ -242,6 +259,9 @@ private fun Route(screen: Screen) {
         Screen.GlassEffects        -> GlassEffectsPage()
         Screen.GlassAdvanced       -> GlassAdvancedPage()
         Screen.GlassTabOrder       -> GlassTabOrderPage()
+        Screen.GlassScreens        -> GlassScreensPage()
+        Screen.ScreensChats, Screen.ScreensUpdates, Screen.ScreensNewChat, Screen.ScreensCalls, Screen.ScreensCommunities,
+        Screen.ScreensSettingsInfo, Screen.ScreensChatScreen -> ScreensAreaPage(screen)
 
         Screen.Extras              -> ExtrasPage()
         Screen.ExtrasFonts         -> ExtrasFontsPage()
@@ -252,6 +272,8 @@ private fun Route(screen: Screen) {
 
         Screen.Themes              -> ThemesRoute()
         Screen.ThemeStore          -> StorePage()
+        Screen.ThemeStoreIcons     -> StorePage(TAB_PACKS)
+        Screen.ThemeStoreWallpapers -> StorePage(TAB_WALLPAPERS)
         Screen.Updates             -> UpdatesPage()
     }
 }

@@ -2,8 +2,13 @@
 package com.wathemer.app.settings.previews
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
+import com.wathemer.app.settings.nav.NavController
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.registry.Setting
+import com.wathemer.app.settings.tonal.SearchHighlight
+import com.wathemer.app.util.ScreenOptions
 
 @Preview(name = "00 routed CategoryList", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
@@ -133,6 +138,38 @@ fun Shot00_Routed_GlassAdvanced() = RootHost(Screen.GlassAdvanced)
 @Composable
 fun Shot00_Routed_GlassTabOrder() = RootHost(Screen.GlassTabOrder)
 
+@Preview(name = "00 routed GlassScreens", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_GlassScreens() = RootHost(Screen.GlassScreens)
+
+@Preview(name = "00 routed ScreensChats", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensChats() = RootHost(Screen.ScreensChats)
+
+@Preview(name = "00 routed ScreensUpdates", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensUpdates() = RootHost(Screen.ScreensUpdates)
+
+@Preview(name = "00 routed ScreensNewChat", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensNewChat() = RootHost(Screen.ScreensNewChat)
+
+@Preview(name = "00 routed ScreensCalls", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensCalls() = RootHost(Screen.ScreensCalls)
+
+@Preview(name = "00 routed ScreensCommunities", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensCommunities() = RootHost(Screen.ScreensCommunities)
+
+@Preview(name = "00 routed ScreensSettingsInfo", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensSettingsInfo() = RootHost(Screen.ScreensSettingsInfo)
+
+@Preview(name = "00 routed ScreensChatScreen", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensChatScreen() = RootHost(Screen.ScreensChatScreen)
+
 @Preview(name = "00 routed Extras", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_Routed_Extras() = RootHost(Screen.Extras)
@@ -164,3 +201,94 @@ fun Shot00_Routed_Themes() = RootHost(Screen.Themes)
 @Preview(name = "00 routed Updates", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_Routed_Updates() = RootHost(Screen.Updates)
+
+// ── Customize Screens, full length ──
+
+// The pages are taller than a phone; the Last previews pick the final choice of every option.
+private const val TALL_DEVICE = "spec:width=412dp,height=2900dp,dpi=320"
+private const val NARROW_DEVICE = "spec:width=360dp,height=3000dp,dpi=320"
+
+private fun lastChoices(): Map<String, Any> = ScreenOptions.ALL.associate { it.key to it.choices.last().id }
+
+@Composable
+private fun ScreensHost(screen: Screen, extra: Map<String, Any> = emptyMap()) = RootHost(remember { NavController(screen.chain) }, extra = extra)
+
+@Preview(name = "00 changed GlassScreens", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Changed_GlassScreens() = ScreensHost(Screen.GlassScreens, lastChoices())
+
+@Preview(name = "00 changed LiquidGlass", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Changed_LiquidGlass() = ScreensHost(Screen.LiquidGlass, lastChoices())
+
+@Preview(name = "00 tall ScreensChats", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensChats() = ScreensHost(Screen.ScreensChats)
+
+@Preview(name = "00 tall ScreensChatsLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensChatsLast() = ScreensHost(Screen.ScreensChats, lastChoices())
+
+@Preview(name = "00 tall ScreensUpdates", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensUpdates() = ScreensHost(Screen.ScreensUpdates)
+
+@Preview(name = "00 tall ScreensUpdatesLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensUpdatesLast() = ScreensHost(Screen.ScreensUpdates, lastChoices())
+
+@Preview(name = "00 tall ScreensNewChat", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensNewChat() = ScreensHost(Screen.ScreensNewChat)
+
+@Preview(name = "00 tall ScreensNewChatLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensNewChatLast() = ScreensHost(Screen.ScreensNewChat, lastChoices())
+
+@Preview(name = "00 tall ScreensCalls", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensCalls() = ScreensHost(Screen.ScreensCalls)
+
+@Preview(name = "00 tall ScreensCallsLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensCallsLast() = ScreensHost(Screen.ScreensCalls, lastChoices())
+
+@Preview(name = "00 tall ScreensCommunitiesLast", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensCommunitiesLast() = ScreensHost(Screen.ScreensCommunities, lastChoices())
+
+@Preview(name = "00 tall ScreensSettingsInfo", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensSettingsInfo() = ScreensHost(Screen.ScreensSettingsInfo)
+
+@Preview(name = "00 tall ScreensSettingsInfoLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensSettingsInfoLast() = ScreensHost(Screen.ScreensSettingsInfo, lastChoices())
+
+@Preview(name = "00 tall ScreensChatScreen", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensChatScreen() = ScreensHost(Screen.ScreensChatScreen)
+
+@Preview(name = "00 tall ScreensChatScreenLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensChatScreenLast() = ScreensHost(Screen.ScreensChatScreen, lastChoices())
+
+// A tapped search result for Unread indicator: the page takes the hit after the root has cleared it.
+@Preview(name = "00 hit ScreensChats", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Hit_ScreensChats() {
+    ScreensHost(Screen.ScreensChats)
+    remember { SearchHighlight.target.value = Setting.SCREENS_UNREAD }
+}
+
+@Preview(name = "00 narrow ScreensUpdates", widthDp = 360, heightDp = 3000, device = NARROW_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Narrow_ScreensUpdates() = ScreensHost(Screen.ScreensUpdates)
+
+@Preview(name = "00 narrow ScreensChatScreen", widthDp = 360, heightDp = 3000, device = NARROW_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Narrow_ScreensChatScreen() = ScreensHost(Screen.ScreensChatScreen)
+
+@Preview(name = "00 narrow ScreensChats", widthDp = 360, heightDp = 3000, device = NARROW_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Narrow_ScreensChats() = ScreensHost(Screen.ScreensChats)

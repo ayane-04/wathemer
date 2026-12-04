@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 import android.util.Log
 import android.view.View
 
-/** WhatsApp's bubble background, replaced: reports (row, bounds) to feed the list's bubble layer and paints only where no such layer exists, because anything drawn from a row freezes the moment the list scrolls. */
+/** Replaces WhatsApp's bubble background: reports (row, bounds) to the list's bubble layer and paints only where there is none, since anything drawn from a row freezes on scroll. */
 class GlassBubbleDrawable(
     private val params: GlassParams,
     /** Pulled, not pushed: the tint resolves after WhatsApp asks for this drawable. */
@@ -34,6 +34,8 @@ class GlassBubbleDrawable(
     private val maskFor: ((flag: Int, w: Int, h: Int) -> MaskRef?)? = null,
     /** iOS style's recipe for the row's window, read per draw; null is WaThemer's own glass. */
     private val ios: ((View) -> IosRecipe?)? = null,
+    /** Cuts the clamped rect to the content a framed row shows edge to edge, given the row, the raw bounds and the rect; true for a framed row, whose corners are all round. */
+    private val fit: ((View, Rect, RectF) -> Boolean)? = null,
 ) : Drawable() {
 
     companion object {
@@ -46,7 +48,7 @@ class GlassBubbleDrawable(
         fun sharedPainter(density: Float): BubbleGlassPainter =
             painters.getOrPut(density) { BubbleGlassPainter(density) }
 
-        /** A bubble's rect inside its row, both ends clamped and inset so overhanging grouped bubbles do not draw two rims through each other; a collapsed clamp restores only the raw bottom. */
+        /** A bubble's rect inside its row, both ends clamped and inset so overhanging grouped bubbles do not draw two rims through each other. */
         fun clamp(b: Rect, rowHeight: Int, insetX: Float, insetY: Float, out: RectF) {
             val top = maxOf(b.top, 0).toFloat() + insetY
             var bot = minOf(
@@ -92,8 +94,7 @@ class GlassBubbleDrawable(
             reported.set(b)
             report(row, reported, flag)
         }
-        // The list's own layer already draws these bubbles; painting here too would double the material.
-        // Asked per row: the layer draws its own list's rows only, and Message info's row is no row of it.
+        // Skip a row the list's layer draws, or the material doubles; asked per row, since Message info's row is not one of the layer's.
         if (row != null && listDraws(row)) return
 
         // Resolved before the clip: whether the pack can be the edge at all decides which box this bubble keeps.
@@ -101,15 +102,16 @@ class GlassBubbleDrawable(
         val bmp: Bitmap? = rec?.bubble
 
         // Where the pack is the edge, keep the whole box for the overhang WhatsApp draws past the row; elsewhere rounded glass would stretch over the padding.
+        var framed = false
         if (maskFor != null && bmp != null && painter.shapesMasks(params.ios != null)) {
             clip.set(b)
         } else {
             clamp(b, row?.height ?: 0, insetX, insetY, clip)
+            if (row != null && fit != null) framed = fit.invoke(row, b, clip)
         }
         if (clip.width() <= 0f || clip.height() <= 0f) return
 
-        // The backdrop is sampled at the row's true screen position, so the clip's offset has to be added to it.
-        // getLocationOnScreen, never InWindow: those agree only within one window.
+        // Sampled at the row's true screen position, so the clip's offset is added; getLocationOnScreen, never InWindow: the two agree only within one window.
         var screenX = 0f
         var screenY = 0f
         if (row != null) {
@@ -118,7 +120,7 @@ class GlassBubbleDrawable(
             screenY = loc[1] + clip.top
         }
         var radii: FloatArray? = null
-        if (flatRadiusPx > 0f && (flag and GlassBubblePane.FLAG_EXT) != 0) {
+        if (!framed && flatRadiusPx > 0f && (flag and GlassBubblePane.FLAG_EXT) != 0) {
             val rr = params.cornerRadius
             radiiBuf[0] = if (flag and GlassBubblePane.FLAG_OUTGOING == 0) flatRadiusPx else rr
             radiiBuf[1] = if (flag and GlassBubblePane.FLAG_OUTGOING != 0) flatRadiusPx else rr

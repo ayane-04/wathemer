@@ -20,6 +20,8 @@ import com.wathemer.app.settings.tonal.TonalPage
 import com.wathemer.app.settings.tonal.designHeightOf
 import com.wathemer.app.settings.tonal.pageRow
 import com.wathemer.app.settings.tonal.pickerRow
+import com.wathemer.app.settings.tonal.rememberPref
+import com.wathemer.app.settings.tonal.switchRow
 
 // ── Chats ──
 
@@ -46,7 +48,18 @@ fun ChatPage() {
 fun ChatBubblesPage() {
     val host = LocalPageHost.current
     val snapshot = host.snapshot
+    val glassBubbles = rememberPref({ host.prefs.glassBubbles }, { host.prefs.glassBubbles = it })
     TonalPage(Screen.ChatBubbles, preview = { PagePreview(WaPreviewKind.ChatBubbles, snapshot) }) {
+        group {
+            // Acts only while Liquid Glass is on, so it greys out otherwise and keeps its stored choice.
+            switchRow(
+                Setting.BUBBLES_GLASS_FOR_BUBBLES,
+                checked = { glassBubbles.value },
+                onCheckedChange = { glassBubbles.set(it) },
+                enabled = { host.prefs.glassEnabled },
+            )
+        }
+        note("glassOff") { if (!host.prefs.glassEnabled) NoteRow("Needs Liquid Glass to be on.") }
         group {
             pageRow(Screen.ChatIncoming, glyph = false)
             pageRow(Screen.ChatOutgoing, glyph = false)

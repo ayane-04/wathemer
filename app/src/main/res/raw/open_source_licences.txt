@@ -3,39 +3,18 @@ WaThemer — third-party notices
 
 This file exists so the notices below ship INSIDE the APK. They were previously carried only as
 XML comments next to the artwork, and aapt2 strips comments at build time, so nothing shipped at
-all (verified by scanning every entry of a release APK for the string "Phosphor": zero hits).
+all (verified by scanning every entry of a release APK for the name of a notice: zero hits).
 
 Anything added to res/font/ or res/drawable/ from a third party must be listed here in the same
 edit, or the notice is lost the moment it is packaged.
 
 
 --------------------------------------------------------------------------------
-Phosphor Icons — MIT
+Icon packs (drawn for WaThemer)
 --------------------------------------------------------------------------------
-28 of the 30 mb_*.xml vector drawables in res/drawable/ carry path data taken from Phosphor
-Icons. The other two (mb_ic_back.xml, mb_menu_horizontal.xml) are original, trivial shapes and are
-not Phosphor artwork.
-
-https://github.com/phosphor-icons/homepage
-
-MIT License
-
-Copyright (c) 2023 Phosphor Icons
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-associated documentation files (the "Software"), to deal in the Software without restriction,
-including without limitation the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
-NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
-OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+The icon packs are not in the APK; they are downloaded from the theme store. One of their glyphs ships: the update
+notification's icon, res/drawable/ic_update_download.xml, which is Clean Line's download glyph, generated for WaThemer
+by the project's own image generator and traced to a vector. It carries no third party artwork, so it needs no notice.
 
 
 --------------------------------------------------------------------------------
@@ -174,9 +153,20 @@ the end of this file.
 https://github.com/google/flatbuffers
 
 --------------------------------------------------------------------------------
+AndroidX Palette — Apache License 2.0
+--------------------------------------------------------------------------------
+Theme from a photo uses code derived from AndroidX Palette: PalettePort.kt is a Kotlin port of its
+colour cut quantizer and target scoring, and AccentSeeds.kt applies its Vibrant target to doubles.
+Both files are changed from the original. Copyright 2018 The Android Open Source Project. Licensed
+under the Apache License 2.0, reproduced at the end of this file.
+
+https://developer.android.com/jetpack/androidx/releases/palette
+
+--------------------------------------------------------------------------------
 Apache License 2.0 — full text
 --------------------------------------------------------------------------------
-The DexKit binding, uCrop and FlatBuffers are all licensed under this licence.
+The DexKit binding, uCrop, FlatBuffers and the AndroidX Palette code are all licensed under this
+licence.
 
 
                                  Apache License

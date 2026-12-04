@@ -37,9 +37,9 @@ private fun rowSelectionPane(v: View, source: ColorDrawable): Drawable {
     val c = source.color
     return SelectionPane(
         host = v,
-        insetX = v.dp(ROW_SELECT_INSET_X_DP),
+        insetX = com.wathemer.app.hooks.screens.ChatsListScreen.selectionInsetX(v, v.dp(ROW_SELECT_INSET_X_DP)),
         insetY = v.dp(ROW_SELECT_INSET_Y_DP),
-        radius = v.dp(ROW_SELECT_RADIUS_DP),
+        radius = com.wathemer.app.hooks.screens.ChatsListScreen.selectionRadius(v, v.dp(ROW_SELECT_RADIUS_DP)),
         fill = Color.argb(ROW_SELECT_ALPHA, Color.red(c), Color.green(c), Color.blue(c)),
         lift = glassTint(ROW_SELECT_LIFT),
         rim = glassTint(ROW_SELECT_RIM_ALPHA),
@@ -82,11 +82,14 @@ private fun popRow(v: View, up: Boolean) {
 private val quoteMaskIds = HashSet<Int>()
 
 /** Kills the quote's green corner mask per bind; abstains while a quote colour is set, QuoteAndLabelColors owns that case. */
-internal fun installQuoteMaskKill(frameId: Int) {
+internal fun installQuoteMaskKill(frameId: Int, composeName: Boolean) {
     // Once per id: each quote frame carries two names in its life.
     if (!quoteMaskIds.add(frameId)) return
     // One shared setForeground interceptor for every gate; the gate is evaluated per call, not at arming.
-    ForegroundKillDispatcher.kill(frameId) { !quoteColored }
+    // A bubble's own quote keeps its mask when the bubbles are not glass; only the composer's is killed then.
+    ForegroundKillDispatcher.killWhen(frameId) { v ->
+        !quoteColored && (GLASS_BUBBLES || composeName || convFooterRef?.get()?.let { isAncestorOf(it, v) } == true)
+    }
     logOnce("quote corner-mask kill armed")
 }
 
@@ -223,6 +226,7 @@ internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
     val existing = listHost.getTag(msgSelPaneTag) as? GlassBubblePane
     if (existing != null && existing.parent === listHost) {
         convMsgSelectPaneRef = WeakReference(existing)
+        ensureSpotlight(listHost, listHost.dp(MSG_SELECT_RADIUS_DP))
         return
     }
     if (listHost !is FrameLayout) {
@@ -249,7 +253,10 @@ internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
     pane.dim = { 0f }
     pane.rimColor = glassTint(MSG_SELECT_RIM_ALPHA)
     pane.rimWidth = d
-    pane.collect = { out -> collectMsgSelectRects(out) }
+    pane.collect = { out ->
+        collectMsgSelectRects(out)
+        followSpotlight(listHost, out)
+    }
     pane.onGeometryChanged = { markWallpaperGeometryDirty() }
     listHost.addView(
         pane, 0,
@@ -260,6 +267,7 @@ internal fun ensureMsgSelectPane(listHost: ViewGroup, list: AbsListView) {
     )
     listHost.setTag(msgSelPaneTag, pane)
     convMsgSelectPaneRef = WeakReference(pane)
+    ensureSpotlight(listHost, d * MSG_SELECT_RADIUS_DP)
     // Rows already on screen reshaped their own fill; re-record so they stop and latch their tag.
     for (i in 0 until list.childCount) list.getChildAt(i)?.invalidate()
     XposedBridge.log("[$TAG] message selection pane inserted beneath the list")

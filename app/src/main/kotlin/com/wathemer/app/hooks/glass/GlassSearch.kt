@@ -402,8 +402,8 @@ private fun animateSearchEntry(toolbar: View, root: ViewGroup) {
     if (!content.offsetDescendantRect(toolbar, tb)) return
     val delta = (homeBarTop + homeBarHeight / 2f) - (tb.top + tb.height() / 2f)
     if (abs(delta) < 1f) return
-    // More than half the screen means a wrong reading; refuse with a log rather than slide in from off-screen.
-    if (abs(delta) > root.resources.displayMetrics.heightPixels / 2f) {
+    // More than half the screen (more with a bar at the bottom) means a wrong reading; refuse with a log rather than slide in from off-screen.
+    if (abs(delta) > com.wathemer.app.hooks.screens.ChatsHeaderScreen.handOffLimit(root.resources.displayMetrics.heightPixels)) {
         XposedBridge.log("[$TAG] search hand-off REFUSED: implausible delta=${delta.toInt()}px")
         return
     }
@@ -440,8 +440,13 @@ private fun animateHomeBarReturn() {
     val delta = (searchFieldRestTop + searchFieldRestH / 2f) -
         (homeBarTop + homeBarHeight / 2f)
     if (abs(delta) < 1f) return
-    if (abs(delta) > bar.resources.displayMetrics.heightPixels / 2f) {
+    if (abs(delta) > com.wathemer.app.hooks.screens.ChatsHeaderScreen.handOffLimit(bar.resources.displayMetrics.heightPixels)) {
         XposedBridge.log("[$TAG] return hand-off REFUSED: implausible delta=${delta.toInt()}px")
+        return
+    }
+    // A bar at the bottom glides to where it rests by the end, which the window may still be moving as the keyboard goes.
+    if (com.wathemer.app.hooks.screens.ChatsHeaderScreen.glideHome(bar, searchFieldRestTop + searchFieldRestH / 2f, SEARCH_ANIM_MS)) {
+        XposedBridge.log("[$TAG] return hand-off to the bottom bar")
         return
     }
     bar.animate().cancel()

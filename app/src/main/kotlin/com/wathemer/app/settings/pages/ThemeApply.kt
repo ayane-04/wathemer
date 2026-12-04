@@ -13,23 +13,24 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** One line to show, and the notes worth a dialog. */
-class ApplyReport(val message: String, val notes: List<String>)
+/** One line to show, and the notes worth a dialog; [applied] is false for every report that says nothing changed. */
+class ApplyReport(val message: String, val notes: List<String>, val applied: Boolean = false)
 
-/** Applies [file] off the main thread and settles the preview and the undo copy; the caller shows the report. */
+/** Applies [file] off the main thread and settles the preview and undo copy ([ownLook] chains it); the caller shows the report. */
 suspend fun applyThemeFile(
     context: Context,
     prefs: Prefs,
     snapshot: MutableState<ThemeSnapshot>,
     file: File,
     keepUndo: Boolean,
-): ApplyReport = when (val outcome = withContext(Dispatchers.IO) { ThemeLibrary.apply(context, prefs, file, keepUndo) }) {
+    ownLook: Boolean = false,
+): ApplyReport = when (val outcome = withContext(Dispatchers.IO) { ThemeLibrary.apply(context, prefs, file, keepUndo, ownLook) }) {
     is ThemeLibrary.Outcome.Applied -> {
         // Bump the stamp by hand as well: the wallpaper path can be unchanged while the bytes behind it are not.
         snapshot.value = snapshotFromPrefs(prefs)
             .copy(wallpaperStamp = snapshot.value.wallpaperStamp + 1)
         if (!keepUndo) ThemeLibrary.clearUndo(context)
-        ApplyReport("${outcome.name} applied.", outcome.problems)
+        ApplyReport("${outcome.name} applied.", outcome.problems, applied = true)
     }
     is ThemeLibrary.Outcome.Failed -> ApplyReport(outcome.reason, emptyList())
     ThemeLibrary.Outcome.NeedsStorageAccess -> {

@@ -79,6 +79,7 @@ internal object MockState {
         Prefs.KEY_GLASS_ASSEMBLE to true,
         Prefs.KEY_GLASS_BUBBLE_MERGE to true,
         Prefs.KEY_GLASS_SHAPED_BUBBLES to true,
+        Prefs.KEY_GLASS_BUBBLES to true,
         Prefs.KEY_GLASS_ROW_OPTICS to true,
         Prefs.KEY_GLASS_SMALL_OPTICS to true,
         Prefs.KEY_GLASS_MEDIA_VIEWER to true,
@@ -89,8 +90,9 @@ internal object MockState {
 
         Prefs.KEY_CUSTOM_FONT to "inter",
         Prefs.KEY_FONT_MAP_MONOSPACE to false,
-        Prefs.KEY_IOS_ICON_PACK to true,
         Prefs.KEY_EFFECT_SNOW to false,
+        Prefs.KEY_MESSAGE_EFFECTS to false,
+        Prefs.KEY_MESSAGE_EFFECTS_EVERY_TIME to false,
         Prefs.KEY_WAE_COMPAT to true,
         Prefs.KEY_CHATLIST_DIVIDER to false,
         Prefs.KEY_SYSTEM_BARS_ENABLED to false,

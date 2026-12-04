@@ -13,9 +13,9 @@ import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
-private val headerBackPaneTag = tagKey("wathemer-header-back-pane")
+internal val headerBackPaneTag = tagKey("wathemer-header-back-pane")
 
-private val headerActionsPaneTag = tagKey("wathemer-header-actions-pane")
+internal val headerActionsPaneTag = tagKey("wathemer-header-actions-pane")
 
 /** WhatsApp's own start padding on the bar, read before Back was moved in. */
 private val headerStartBaseTag = tagKey("wathemer-header-start-base")

@@ -7,7 +7,9 @@ import com.wathemer.app.hooks.ActivityLifecycle
 import com.wathemer.app.hooks.BubbleAlbumClipping
 import com.wathemer.app.hooks.BubbleColors
 import com.wathemer.app.hooks.BubbleShapes
+import com.wathemer.app.hooks.ChatBubbles
 import com.wathemer.app.hooks.ChatHeaderColors
+import com.wathemer.app.hooks.ChatThemes
 import com.wathemer.app.hooks.ChatWallpaperMenu
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ScreenDump
@@ -27,8 +29,11 @@ import com.wathemer.app.hooks.TickShapes
 import com.wathemer.app.hooks.TrayColors
 import com.wathemer.app.hooks.WaIds
 import com.wathemer.app.hooks.dexkit.Deobfuscator
+import com.wathemer.app.hooks.effects.MessageEffects
+import com.wathemer.app.hooks.effects.Reactions
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.GlassHook
+import com.wathemer.app.hooks.icons.IconPackRuntime
 import com.wathemer.app.hooks.wallpaper.ChatWallpapers
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.util.HostPackages
@@ -53,6 +58,10 @@ class ModernEntry : XposedModule() {
         // Must precede every HostAppInit.onCreate call; it is what those registrations attach to.
         try { HostAppInit.resolve(param.applicationInfo.className, classLoader) }
         catch (t: Throwable) { HookLog.fail("anchor/appCreate", t) }
+
+        // First app-create work, so an imported pack decodes while the installers run; Default does nothing here.
+        try { HostAppInit.onCreate(HostAppInit.ORDER_FONT, "iconPack") { app -> IconPackRuntime.begin(app) } }
+        catch (t: Throwable) { HookLog.fail("install/IconPackRuntime", t) }
 
         // Deliberately no master gate: every feature is opt-in on its own prefs and no-ops when unset.
         try { FontSwap.install(); HookLog.arm("install/FontSwap") }
@@ -87,12 +96,19 @@ class ModernEntry : XposedModule() {
             catch (t: Throwable) { HookLog.fail("install/ChatWallpapers", t) }
             try { ChatWallpaperMenu.install(classLoader); HookLog.arm("install/ChatWallpaperMenu") }
             catch (t: Throwable) { HookLog.fail("install/ChatWallpaperMenu", t) }
+            // Before every installer that reads it: each arms its chat theme surfaces only while Chat themes is on.
+            try { ChatThemes.install(); HookLog.arm("install/ChatThemes") }
+            catch (t: Throwable) { HookLog.fail("install/ChatThemes", t) }
             try { EffectsOverlays.install(); HookLog.arm("install/EffectsOverlays") }
             catch (t: Throwable) { HookLog.fail("install/EffectsOverlays", t) }
+            try { MessageEffects.install(app, classLoader); HookLog.arm("install/MessageEffects") }
+            catch (t: Throwable) { HookLog.fail("install/MessageEffects", t) }
             try { BubbleColors.install(app, classLoader); HookLog.arm("install/BubbleColors") }
             catch (t: Throwable) { HookLog.fail("install/BubbleColors", t) }
             try { BubbleShapes.install(app, classLoader); HookLog.arm("install/BubbleShapes") }
             catch (t: Throwable) { HookLog.fail("install/BubbleShapes", t) }
+            try { ChatBubbles.install(app, classLoader); HookLog.arm("install/ChatBubbles") }
+            catch (t: Throwable) { HookLog.fail("install/ChatBubbles", t) }
             try { BubbleAlbumClipping.install(app, classLoader); HookLog.arm("install/BubbleAlbumClipping") }
             catch (t: Throwable) { HookLog.fail("install/BubbleAlbumClipping", t) }
             try { ComposeBarColors.install(app); HookLog.arm("install/ComposeBarColors") }
@@ -114,6 +130,9 @@ class ModernEntry : XposedModule() {
             // Liquid Glass. Gated on its own pref inside install(); off by default.
             try { GlassHook.install(app); HookLog.arm("install/GlassHook") }
             catch (t: Throwable) { HookLog.fail("install/GlassHook", t) }
+            // Reads its own switches; every one off installs nothing.
+            try { Reactions.install(app); HookLog.arm("install/Reactions") }
+            catch (t: Throwable) { HookLog.fail("install/Reactions", t) }
             // Must stay posted: inline, the anchor summary runs before HomeActivityHook's client and misses its ids.
             Handler(Looper.getMainLooper()).post {
                 runCatching { WaIds.logSummary() }

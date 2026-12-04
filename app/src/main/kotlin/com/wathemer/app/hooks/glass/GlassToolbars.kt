@@ -429,8 +429,8 @@ private fun syncActionsGlass() {
     var r = Int.MIN_VALUE
     var b = Int.MIN_VALUE
     var n = 0
-    // iOS style's buttons, each glass of its own, in the order the union meets them.
-    val buttons = if (IOS_STYLE) ArrayList<View>() else null
+    // Buttons placed one by one, in the order the union meets them: New Glass Style's, and WaThemer's for separate pills.
+    val buttons = if (com.wathemer.app.hooks.screens.HeaderButtons.perButton()) ArrayList<View>() else null
     // Selection mode wins when any of its icons is shown; otherwise the normal set, which WhatsApp leaves attached under the action bar.
     var selectionMode = false
     for (ref in chipAnchors) {
@@ -506,12 +506,13 @@ private fun syncActionsGlass() {
     }
     // ── iOS style: a circle per button, and selection mode's one capsule ─────────────
     if (buttons != null) {
-        if (!selectionMode && syncActionCircles(content, liveHeader, buttons, photoButton)) {
+        if (!selectionMode && com.wathemer.app.hooks.screens.HeaderButtons.circles() && syncActionCircles(content, liveHeader, buttons, photoButton)) {
             collapsePane(glass)
             return
         }
         collapseActionCircles(0)
-        val box = iosButtonsBox(content, buttons) ?: return
+        val box = com.wathemer.app.hooks.screens.HeaderButtons.capsuleBox(content, buttons, photoButton, selectionMode)
+            ?: iosButtonsBox(content, buttons) ?: return
         if (headerBox != null) {
             box.left = maxOf(box.left, headerBox.left)
             box.right = minOf(box.right, headerBox.right)
@@ -624,7 +625,7 @@ private fun collapseActionCircles(from: Int) {
     for (i in from until actionCircles.size) actionCircles[i].get()?.let { collapsePane(it) }
 }
 
-/** Selection mode's one capsule under iOS style: a button's height, from the first glyph to the last, so its ends sit as circles would. */
+/** One capsule for buttons placed one by one: a button's height, from the first glyph to the last, so its ends sit as circles would. */
 private fun iosButtonsBox(content: ViewGroup, buttons: List<View>): Rect? {
     val half = content.dp(IOS_BUTTON_DP) / 2f
     val at = PointF()
@@ -893,8 +894,8 @@ private fun syncActionBarCover(root: ViewGroup, bar: View, toolbarId: Int, glass
             each.remove()
         }
     }
-    // Hiding the toolbar lays nothing out, so iOS style's chat header is told here to trade its pieces for one capsule and back.
-    if (IOS_STYLE) runCatching { syncConvToolbar() }
+    // Hiding the toolbar lays nothing out, so a split chat header is told here to trade its pieces for one capsule and back.
+    if (com.wathemer.app.hooks.screens.ChatScreen.liveBand()) runCatching { syncConvToolbar() }
     if (contentRef?.get()?.rootView === root) runCatching { syncSelectionLeadNow() }
 }
 
@@ -987,7 +988,7 @@ internal fun syncToolbarTitle() {
             val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TOOLBAR_TITLE_SP, tv.resources.displayMetrics)
             if (abs(tv.textSize - px) > 0.5f) {
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, TOOLBAR_TITLE_SP)
-                tv.setTypeface(tv.typeface, Typeface.BOLD)
+                tv.setTypeface(com.wathemer.app.hooks.FontSwap.weightBase(tv.typeface), Typeface.BOLD)
                 XposedBridge.log("[$TAG] toolbar title (len=${tv.text?.length ?: 0}) -> ${TOOLBAR_TITLE_SP}sp bold")
             }
         }
@@ -1068,9 +1069,7 @@ private fun insertBigTitle(container: ViewGroup, clearance: Int, where: String) 
     val tv = TextView(ctx).apply {
         text = navLabelForPage(container) ?: navLabel() ?: "Chats"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SP)
-        typeface = Typeface.create(
-            Typeface.DEFAULT, Typeface.BOLD,
-        )
+        typeface = Typeface.DEFAULT_BOLD
         setTextColor(primaryTextColor(ctx))
         includeFontPadding = false
         maxLines = 1
@@ -1080,12 +1079,11 @@ private fun insertBigTitle(container: ViewGroup, clearance: Int, where: String) 
             container.dp(16f).toInt(), container.dp(10f).toInt(),
         )
     }
-    container.addView(
-        tv, 0,
-        LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = clearance },
-    )
+    val lp = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+    ).apply { topMargin = clearance }
+    com.wathemer.app.hooks.screens.ChatsHeaderScreen.dressTitle(container, tv, lp, clearance)
+    container.addView(tv, 0, lp)
     registerBigTitle(tv)
     XposedBridge.log("[$TAG] big title '${tv.text}' inserted (clearance=$clearance, $where)")
 }

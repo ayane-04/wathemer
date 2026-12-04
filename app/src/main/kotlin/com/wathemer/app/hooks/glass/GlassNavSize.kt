@@ -23,6 +23,9 @@ internal object GlassNavSize {
 
     private const val BAR_CLASS = "com.whatsapp.ui.wds.components.bottombar.WDSBottomBar"
 
+    /** WhatsApp Business inflates Material's own bar, never [BAR_CLASS]. */
+    private const val MATERIAL_BAR_CLASS = "com.google.android.material.bottomnavigation.BottomNavigationView"
+
     /** Apple's bar, its row inset included. */
     private const val BAR_DP = 62f
 
@@ -43,21 +46,34 @@ internal object GlassNavSize {
     private val hookedClasses = HashSet<Class<*>>()
     private var smallId = 0
     private var largeId = 0
+    private var homeBarId = 0
     private var loggedThrow = false
 
     /** Before the home screen inflates its bar, which takes its height from the minimum its constructor sets. */
     fun install(classLoader: ClassLoader) {
         if (!IOS_STYLE) return
-        val cls = runCatching { XposedHelpers.findClass(BAR_CLASS, classLoader) }.getOrNull() ?: run {
+        val cls = runCatching { XposedHelpers.findClass(BAR_CLASS, classLoader) }.getOrNull()
+        if (cls == null) {
             HookLog.skip("glass/navSize", "the bottom bar class was not found")
-            return
+        } else {
+            hookShape(cls, false)
+            HookLog.arm("glass/navSize")
         }
+        // Builds that rename Material's bar have no such class, and their home bar is the one above.
+        val material = runCatching { XposedHelpers.findClass(MATERIAL_BAR_CLASS, classLoader) }.getOrNull() ?: return
+        hookShape(material, true)
+        HookLog.arm("glass/navSize/material")
+    }
+
+    /** After every constructor of [cls]; [homeOnly] keeps a shared class to its own instances carrying the home bar's id. */
+    private fun hookShape(cls: Class<*>, homeOnly: Boolean) {
         XposedBridge.hookAllConstructors(
             cls,
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val bar = param.thisObject as? View ?: return
                     try {
+                        if (homeOnly && !isHomeBar(bar, cls)) return
                         shape(bar)
                     } catch (t: Throwable) {
                         failOnce(t)
@@ -65,7 +81,13 @@ internal object GlassNavSize {
                 }
             },
         )
-        HookLog.arm("glass/navSize")
+    }
+
+    /** Exactly [cls], never a subclass (those are hooked on their own), carrying the home bar's id from the inflater. */
+    private fun isHomeBar(bar: View, cls: Class<*>): Boolean {
+        if (bar.javaClass !== cls) return false
+        if (homeBarId == 0) homeBarId = bar.resources.waId("bottom_nav", bar.context.packageName)
+        return homeBarId != 0 && bar.id == homeBarId
     }
 
     /** The bar's height, its tabs' padding and the row's ends; idempotent, and fine off the main thread before the bar attaches. */
@@ -192,7 +214,7 @@ internal object GlassNavSize {
             if (id == 0) continue
             val tv = item.findViewById<View>(id) as? TextView ?: continue
             if (tv.textSize != px) tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
-            val tf = tv.typeface ?: Typeface.DEFAULT
+            val tf = com.wathemer.app.hooks.FontSwap.weightBase(tv.typeface) ?: Typeface.DEFAULT
             if (tf.weight != LABEL_WEIGHT) tv.typeface = Typeface.create(tf, LABEL_WEIGHT, tf.isItalic)
             if (tv.lineSpacingExtra != 0f || tv.lineSpacingMultiplier != 1f) tv.setLineSpacing(0f, 1f)
         }

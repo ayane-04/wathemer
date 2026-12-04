@@ -46,7 +46,7 @@ object TickAndLinkColors {
         val tickUnseen = xprefs.getInt(Prefs.TICK_UNSEEN_COLOR, 0)
         val linkColor  = xprefs.getInt(Prefs.LINK_COLOR, 0)
 
-        if ((tickSeen or tickUnseen or linkColor) == 0) {
+        if ((tickSeen or tickUnseen or linkColor) == 0 && !ChatThemes.enabled) {
             XposedBridge.log("$TAG: no tokens set; skipping all hooks")
             HookLog.skip("install/TickAndLinkColors", "no tokens set")
             return
@@ -70,7 +70,7 @@ object TickAndLinkColors {
         }
 
         // ── Link color ──
-        if (linkColor != 0) {
+        if (linkColor != 0 || ChatThemes.enabled) {
             installLinkColorHook(app, linkColor, classLoader)
         }
     }
@@ -187,7 +187,10 @@ object TickAndLinkColors {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
                         val tp = p.args.getOrNull(0) as? TextPaint ?: return
-                        tp.color = linkColor
+                        // A span's draw has no view, so the foreground chat answers; a chat with colours has its own link.
+                        val look = ChatThemes.active()
+                        val color = if (look != null && look.colours) look.link else linkColor
+                        if (color != 0) tp.color = color
                     }
                 },
             )

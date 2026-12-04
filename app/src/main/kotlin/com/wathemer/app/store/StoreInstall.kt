@@ -1,4 +1,4 @@
-// Get and Update: fetch a theme, hold it to the catalogue's checksum, and add it to Saved themes.
+// Get and Update: fetch an entry, hold it to the catalogue's checksum, and keep it as its kind keeps things.
 package com.wathemer.app.store
 
 import android.content.Context
@@ -14,6 +14,10 @@ object StoreInstall {
     sealed interface Result {
         /** [replaced] counts the older copies of the same theme taken out after it was added. */
         data class Added(val slot: ThemeLibrary.Slot, val problems: List<String>, val replaced: Int) : Result
+        /** An icon pack added to the Icons picker; [problems] are icons the reader left out. */
+        data class PackAdded(val replaced: Boolean, val problems: List<String>) : Result
+        /** A wallpaper, kept on this phone until Apply; [replaced] is true when it took the place of an older copy. */
+        data class WallpaperSaved(val replaced: Boolean) : Result
         data object AlreadySaved : Result
         data object NeedsNewerApp : Result
         data object NoSpace : Result
@@ -26,20 +30,49 @@ object StoreInstall {
         data class Failed(val reason: String) : Result
     }
 
-    fun get(context: Context, theme: StoreTheme, http: StoreHttp, job: StoreJob, progress: (Long) -> Unit): Result {
-        if (!theme.usable) return Result.NeedsNewerApp
-        if ((ThemeLibrary.storeVersions(context)[theme.id] ?: 0) >= theme.version) return Result.AlreadySaved
-        val part = StoreFiles.downloadPart(context, theme.fileSha256)
+    /** The one road every kind takes: either the verified download, or the reason there is none. */
+    sealed interface Fetched {
+        class Ready(val file: File) : Fetched
+        class Stopped(val result: Result) : Fetched
+    }
+
+    /** [held] is the newest version of this entry the phone already keeps, 0 for none. */
+    fun fetch(context: Context, item: StoreItem, held: Int, http: StoreHttp, job: StoreJob, progress: (Long) -> Unit): Fetched {
+        if (!item.usable) return Fetched.Stopped(Result.NeedsNewerApp)
+        if (held >= item.version) return Fetched.Stopped(Result.AlreadySaved)
+        val part = StoreFiles.downloadPart(context, item.fileSha256)
         val have = if (part.isFile) part.length() else 0L
         // Room for the download, the rebuilt slot and a staged font, less what has already arrived.
-        if (context.cacheDir.usableSpace < 3 * theme.fileSize - have) return Result.NoSpace
-        return when (val d = http.download(theme.fileUrl, theme.fileSize, theme.fileSha256, part, job, progress)) {
-            is StoreHttp.Downloaded.Done -> install(context, theme, d.file)
-            StoreHttp.Downloaded.Missing -> Result.Missing
-            is StoreHttp.Downloaded.Busy -> Result.Busy(d.retryAfterSeconds)
-            StoreHttp.Downloaded.Interrupted -> Result.Interrupted
-            StoreHttp.Downloaded.Cancelled -> Result.Cancelled
-            is StoreHttp.Downloaded.Failed -> Result.Failed(d.reason)
+        if (context.cacheDir.usableSpace < 3 * item.fileSize - have) return Fetched.Stopped(Result.NoSpace)
+        return when (val d = http.download(item.fileUrl, item.fileSize, item.fileSha256, part, job, progress)) {
+            is StoreHttp.Downloaded.Done -> Fetched.Ready(d.file)
+            StoreHttp.Downloaded.Missing -> Fetched.Stopped(Result.Missing)
+            is StoreHttp.Downloaded.Busy -> Fetched.Stopped(Result.Busy(d.retryAfterSeconds))
+            StoreHttp.Downloaded.Interrupted -> Fetched.Stopped(Result.Interrupted)
+            StoreHttp.Downloaded.Cancelled -> Fetched.Stopped(Result.Cancelled)
+            is StoreHttp.Downloaded.Failed -> Fetched.Stopped(Result.Failed(d.reason))
+        }
+    }
+
+    fun get(context: Context, theme: StoreTheme, http: StoreHttp, job: StoreJob, progress: (Long) -> Unit): Result {
+        val held = ThemeLibrary.storeVersions(context)[theme.id] ?: 0
+        return when (val f = fetch(context, theme, held, http, job, progress)) {
+            is Fetched.Ready -> install(context, theme, f.file)
+            is Fetched.Stopped -> f.result
+        }
+    }
+
+    /** A wallpaper is only kept: Apply fits it to the screen later, when the person asks. */
+    fun getWallpaper(context: Context, wallpaper: StoreWallpaper, http: StoreHttp, job: StoreJob, progress: (Long) -> Unit): Result {
+        val held = StoreFiles.savedWallpaperVersions(context)[wallpaper.id] ?: 0
+        return when (val f = fetch(context, wallpaper, held, http, job, progress)) {
+            is Fetched.Ready -> {
+                if (!StoreFiles.keepWallpaper(context, wallpaper.id, wallpaper.version, f.file)) return Result.Failed("could not keep it")
+                f.file.delete()
+                Log.i(TAG, "got wallpaper ${wallpaper.id} v${wallpaper.version}")
+                Result.WallpaperSaved(replaced = held > 0)
+            }
+            is Fetched.Stopped -> f.result
         }
     }
 

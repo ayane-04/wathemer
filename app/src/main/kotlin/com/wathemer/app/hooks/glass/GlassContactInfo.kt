@@ -17,6 +17,7 @@ import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.RectList
+import com.wathemer.app.hooks.screens.InfoPages
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -297,6 +298,7 @@ private fun syncInfoFade(header: ViewGroup) {
     val progress = ((maxH - h).toFloat() /
         (maxH - header.dp(56f)).coerceAtLeast(1f)).coerceIn(0f, 1f)
     syncInfoTopPane(header, progress)
+    if (InfoPages.backdrop) runCatching { InfoPages.syncBackdrop(header, progress) }.onFailure { logOnce("info photo backdrop threw: $it") }
     // Back and the menu take their glass with the collapsed bar's, never over the open header.
     if (IOS_STYLE) {
         for (i in 0 until header.childCount) {

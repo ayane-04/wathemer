@@ -3,7 +3,6 @@
 package com.wathemer.app.hooks
 
 import android.app.Application
-import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
@@ -11,9 +10,10 @@ import android.graphics.drawable.Drawable
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
-import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.dispatch.TextColorDispatcher
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
+import com.wathemer.app.hooks.icons.IconPack
+import com.wathemer.app.hooks.icons.IconPackRuntime
 import com.wathemer.app.settings.prefs.Prefs
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -33,8 +33,10 @@ object ComposeBarColors {
         val sendIcon  = xprefs.getInt(Prefs.COMPOSE_SEND_ICON, 0)
         val iconTint  = xprefs.getInt(Prefs.COMPOSE_ICON_TINT, 0)
 
-        val customIcons = xprefs.getBoolean(Prefs.KEY_IOS_ICON_PACK, false)
-        if (barBg == 0 && entryText == 0 && sendBg == 0 && sendIcon == 0 && iconTint == 0 && !customIcons) {
+        val pack = IconPackRuntime.pack(app)
+        // A chat theme can carry any of the tokens, so with Chat themes on each surface is armed and asks its chat.
+        val chat = ChatThemes.enabled
+        if (barBg == 0 && entryText == 0 && sendBg == 0 && sendIcon == 0 && iconTint == 0 && pack == null && !chat) {
             XposedBridge.log("$TAG: no compose tokens set; skipping all hooks")
             HookLog.skip("install/ComposeBarColors", "no compose tokens set")
             return
@@ -43,44 +45,70 @@ object ComposeBarColors {
         val pkg = app.packageName
         val res = app.resources
 
-        val inputLayoutId = if (barBg != 0) res.waId("input_layout", pkg) else 0
-        val sendActionId  = if (sendBg != 0) res.waId("conversation_entry_action_button", pkg) else 0
-        val sendContainerId = if (sendBg != 0) res.waId("send_container", pkg) else 0
+        val inputLayoutId = if (barBg != 0 || chat) res.waId("input_layout", pkg) else 0
+        val sendActionId  = if (sendBg != 0 || chat) res.waId("conversation_entry_action_button", pkg) else 0
+        val sendContainerId = if (sendBg != 0 || chat) res.waId("send_container", pkg) else 0
 
         val barFilter  = if (barBg != 0) PorterDuffColorFilter(barBg, PorterDuff.Mode.SRC_IN) else null
         val sendFilter = if (sendBg != 0) PorterDuffColorFilter(sendBg, PorterDuff.Mode.SRC_IN) else null
+        val sendIconTint = if (sendIcon != 0) ColorStateList.valueOf(sendIcon) else null
+        val sideIconTint = if (iconTint != 0) ColorStateList.valueOf(iconTint) else null
+
+        // A chat whose theme carries colours answers for itself; a colour it leaves unset is WhatsApp's, never the main one.
+        val barOf = { v: View ->
+            val look = ChatThemes.owner(v)
+            if (look != null) look.barBgFilter else barFilter
+        }
+        val sendOf = { v: View ->
+            val look = ChatThemes.owner(v)
+            if (look != null) look.sendBgFilter else sendFilter
+        }
 
         // ── Global setBackground hook: WA re-applies backgrounds on focus change, undoing our tint ──
-        if (barFilter != null || sendFilter != null) {
+        if (barFilter != null || sendFilter != null || chat) {
             XposedHelpers.findAndHookMethod(
                 View::class.java, "setBackground", Drawable::class.java,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(p: MethodHookParam) {
                         val v = p.thisObject as? View ?: return
-                        applyBgTint(v, inputLayoutId, barFilter, sendActionId, sendContainerId, sendFilter, res)
+                        applyBgTint(v, inputLayoutId, barOf, sendActionId, sendContainerId, sendOf, res)
                     }
                 },
             )
         }
 
         // ── Bar bg ── (attach-time + global setBackground hook above)
-        if (barFilter != null && inputLayoutId != 0) {
+        if (inputLayoutId != 0) {
             ViewThemeDispatcher.onId(inputLayoutId) { v ->
                 if (isHomeActivitySearchBar(v, res)) return@onId
+                val filter = barOf(v) ?: return@onId
                 val bg = v.background ?: return@onId
                 bg.mutate()
-                bg.colorFilter = barFilter
+                bg.colorFilter = filter
             }
             XposedBridge.log("$TAG: bar bg armed -> input_layout (id=0x${inputLayoutId.toString(16)})")
         }
 
         // ── Entry text (TextColorDispatcher catches WA's repaints) ──
-        if (entryText != 0) {
+        if (entryText != 0 || chat) {
             val entryId = res.waId("entry", pkg)
             if (entryId != 0) {
-                TextColorDispatcher.mapColor(entryId, entryText)
-                ViewThemeDispatcher.onId(entryId) { v ->
-                    (v as? TextView)?.setTextColor(entryText)
+                if (chat) {
+                    val entryOf = { tv: TextView ->
+                        val look = ChatThemes.owner(tv)
+                        if (look != null) look.entryText else entryText
+                    }
+                    // A handler rather than a fixed colour for the id, so a chat can answer with its own.
+                    TextColorDispatcher.addHandler { tv -> if (tv.id == entryId) entryOf(tv) else 0 }
+                    ViewThemeDispatcher.onId(entryId) { v ->
+                        val tv = v as? TextView ?: return@onId
+                        val color = entryOf(tv)
+                        if (color != 0) tv.setTextColor(color)
+                    }
+                } else {
+                    // With Chat themes off the colour is one fixed value for the id.
+                    TextColorDispatcher.mapColor(entryId, entryText)
+                    ViewThemeDispatcher.onId(entryId) { v -> (v as? TextView)?.setTextColor(entryText) }
                 }
                 XposedBridge.log("$TAG: entry text armed (id=0x${entryId.toString(16)})")
             }
@@ -89,26 +117,28 @@ object ComposeBarColors {
         // No entry-hint token: WA repaints the hint after attach, so it needs a hint-colour dispatcher.
 
         // ── Send button bg: two views, SRC_IN on the existing rounded drawable ──
-        if (sendFilter != null) {
+        if (sendFilter != null || chat) {
             for (id in listOf(sendActionId, sendContainerId)) {
                 if (id == 0) continue
                 ViewThemeDispatcher.onId(id) { v ->
+                    val filter = sendOf(v) ?: return@onId
                     val bg = v.background ?: return@onId
                     bg.mutate()
-                    bg.colorFilter = sendFilter
+                    bg.colorFilter = filter
                 }
             }
             XposedBridge.log("$TAG: send bg armed (action=0x${sendActionId.toString(16)} container=0x${sendContainerId.toString(16)})")
         }
 
         // ── Mic/Send icon: the morphing icon inside the send button ──
-        if (sendIcon != 0) {
-            val csl = ColorStateList.valueOf(sendIcon)
+        if (sendIcon != 0 || chat) {
             for (idName in SEND_ICON_IDS) {
                 val id = res.waId(idName, pkg)
                 if (id != 0) {
                     ViewThemeDispatcher.onId(id) { v ->
-                        (v as? ImageView)?.imageTintList = csl
+                        val look = ChatThemes.owner(v)
+                        val tint = if (look != null) look.sendIconTint else sendIconTint
+                        if (tint != null) (v as? ImageView)?.imageTintList = tint
                     }
                     XposedBridge.log("$TAG: send icon armed -> $idName (id=0x${id.toString(16)})")
                 }
@@ -116,50 +146,44 @@ object ComposeBarColors {
         }
 
         // ── Side-button icon tints (emoji/attach/camera/payment, not mic) ──
-        if (iconTint != 0) {
-            val csl = ColorStateList.valueOf(iconTint)
+        if (iconTint != 0 || chat) {
             for (idName in SIDE_ICON_IDS) {
                 val id = res.waId(idName, pkg)
                 if (id != 0) {
                     ViewThemeDispatcher.onId(id) { v ->
-                        (v as? ImageView)?.imageTintList = csl
+                        val look = ChatThemes.owner(v)
+                        val tint = if (look != null) look.iconTintList else sideIconTint
+                        if (tint != null) (v as? ImageView)?.imageTintList = tint
                     }
                     XposedBridge.log("$TAG: icon tint armed -> $idName (id=0x${id.toString(16)})")
                 }
             }
         }
 
-        // ── Custom entry-icon set: swaps input-bar glyphs for MBWA's iOS set; the tint tokens still apply ──
-        if (customIcons) installCustomEntryIcons(app)
+        // ── The pack's input-bar glyphs; a template still takes the tint tokens, a colour glyph keeps its own colours ──
+        if (pack != null) installCustomEntryIcons(app, pack)
     }
 
-    private var modRes: android.content.res.Resources? = null
-    private val entryIconCache = HashMap<String, Drawable?>()
-
-    // WA entry-button id -> MBWA glyph asset.
+    // WA entry-button id -> pack slots, the first the pack has.
     private val ENTRY_ICON_MAP = listOf(
-        "input_attach_button"       to "mb_ic_attach",
-        "input_attach_button_start" to "mb_ic_attach",
-        "camera_btn"                to "mb_ic_camera",
-        "emoji_picker_btn"          to "mb_ic_emoji",
-        "voice_note_btn"            to "mb_ic_mic",
-        "payment_button"            to "mb_rupee",
-        "send"                      to "mb_ic_send",
-        "send_btn"                  to "mb_ic_send",
-        "keyboard_btn"              to "mb_ic_keyboard",
-        "voice_input_button"        to "mb_ic_mic",
+        "input_attach_button"       to listOf("attach"),
+        "input_attach_button_start" to listOf("attach"),
+        "camera_btn"                to listOf("camera"),
+        "emoji_picker_btn"          to listOf("emoji_sticker", "emoji"),
+        "voice_note_btn"            to listOf("mic"),
+        "payment_button"            to listOf("rupee"),
+        "send"                      to listOf("send"),
+        "send_btn"                  to listOf("send"),
+        "keyboard_btn"              to listOf("keyboard"),
+        "voice_input_button"        to listOf("mic"),
     )
 
-    private fun installCustomEntryIcons(app: Application) {
-        val res = modRes ?: runCatching {
-            app.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY).resources
-        }.getOrNull()?.also { modRes = it }
-        if (res == null) { XposedBridge.log("$TAG: custom entry icons; module res unavailable"); return }
+    private fun installCustomEntryIcons(app: Application, pack: IconPack) {
         val waRes = app.resources; val pkg = app.packageName
-        for ((idName, asset) in ENTRY_ICON_MAP) {
+        for ((idName, slots) in ENTRY_ICON_MAP) {
             val id = waRes.waId(idName, pkg)
             if (id == 0) continue
-            val base = entryDrawable(res, asset) ?: continue
+            val base = pack.glyphOf(*slots.toTypedArray()) ?: continue
             ViewThemeDispatcher.onId(id) { v ->
                 (v as? ImageView)?.setImageDrawable(base.constantState?.newDrawable()?.mutate() ?: base)
             }
@@ -167,31 +191,29 @@ object ComposeBarColors {
         XposedBridge.log("$TAG: custom entry icons armed")
     }
 
-    private fun entryDrawable(res: android.content.res.Resources, name: String): Drawable? =
-        entryIconCache.getOrPut(name) {
-            val id = res.getIdentifier(name, "drawable", BuildConfig.APPLICATION_ID)
-            if (id == 0) null else runCatching { res.getDrawable(id, null) }.getOrNull()
-        }
-
     /** setBackground fan-out for every View; cheap because it only compares ids before doing anything. */
     private fun applyBgTint(
         v: View,
-        inputLayoutId: Int, barFilter: PorterDuffColorFilter?,
-        sendActionId: Int, sendContainerId: Int, sendFilter: PorterDuffColorFilter?,
+        inputLayoutId: Int, barOf: (View) -> PorterDuffColorFilter?,
+        sendActionId: Int, sendContainerId: Int, sendOf: (View) -> PorterDuffColorFilter?,
         res: android.content.res.Resources,
     ) {
-        val bg = v.background ?: return
         val id = v.id
+        // Nearly every view is none of the three, so the id answers before anything else is read.
+        if (id != inputLayoutId && id != sendActionId && id != sendContainerId) return
+        val bg = v.background ?: return
         // mutate() before the filter: shared ConstantState would recolour every view sharing the drawable.
         when {
-            barFilter != null && id == inputLayoutId && inputLayoutId != 0 -> {
+            id == inputLayoutId && inputLayoutId != 0 -> {
+                val filter = barOf(v) ?: return
                 if (isHomeActivitySearchBar(v, res)) return
                 bg.mutate()
-                bg.colorFilter = barFilter
+                bg.colorFilter = filter
             }
-            sendFilter != null && (id == sendActionId || id == sendContainerId) && id != 0 -> {
+            (id == sendActionId || id == sendContainerId) && id != 0 -> {
+                val filter = sendOf(v) ?: return
                 bg.mutate()
-                bg.colorFilter = sendFilter
+                bg.colorFilter = filter
             }
         }
     }

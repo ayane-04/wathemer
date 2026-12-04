@@ -47,14 +47,17 @@ object BubbleColors {
 
         val bgActive = leftBg != 0 || rightBg != 0
         val textActive = leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0
+        // A chat theme's fills and edge fixes need solid bubbles; its text and time colours apply under glass too.
+        val chatFill = ChatThemes.bubblesFollow
+        val chatText = ChatThemes.enabled
 
-        if (!bgActive && !textActive) {
+        if (!bgActive && !textActive && !chatText) {
             XposedBridge.log("$TAG: no bubble colours set; skipping all hooks")
             HookLog.skip("install/BubbleColors", "no bubble colours set")
             return
         }
 
-        // ── Bg tint hooks gate: DexKit + the provider's 3 Drawable methods + edge-leak fixes ───
+        // ── Bg tint hooks gate: DexKit + the provider's 3 Drawable methods ───
         if (bgActive) {
             runCatching {
                 if (Deobfuscator.loadBubbleProviderClass(app, classLoader) != null) {
@@ -70,16 +73,19 @@ object BubbleColors {
                     dlog("bubble provider unresolved; bubble tint will not work")
                 }
             }.onFailure { dlog("tint hook setup FAILED: ${it.stackTraceToString()}") }
+        }
 
-            runCatching { installForegroundKill(app) }
+        // The edge-leak fixes serve any translucent bubble colour: the main look's, and a chat theme's in its own chat.
+        if (bgActive || chatFill) {
+            runCatching { installForegroundKill(app, bgActive) }
                 .onFailure { XposedBridge.log("$TAG: foreground-kill FAILED: ${it.stackTraceToString()}") }
 
-            runCatching { installRoundedOutlines(app) }
+            runCatching { installRoundedOutlines(app, bgActive) }
                 .onFailure { XposedBridge.log("$TAG: outline restore FAILED: ${it.stackTraceToString()}") }
         }
 
         // ── Text + timestamp hooks gate independently ──
-        if (textActive) {
+        if (textActive || chatText) {
             runCatching {
                 hookBubbleTextColors(app, leftText, rightText, leftDate, rightDate)
             }.onFailure { XposedBridge.log("$TAG: text/date hooks FAILED: ${it.stackTraceToString()}") }
@@ -131,7 +137,8 @@ object BubbleColors {
 
     // ── Layer 2: kill WDS rounded-outline foregrounds on bubble surfaces ─────────────────────
 
-    private fun installForegroundKill(app: Application) {
+    /** [everywhere] is true when the main look sets a bubble colour; without it only the chats whose theme tints their bubbles are served. */
+    private fun installForegroundKill(app: Application, everywhere: Boolean) {
         val pkg = app.packageName
         val res = app.resources
         val candidateNames = arrayOf(
@@ -170,11 +177,12 @@ object BubbleColors {
         XposedBridge.log("$TAG: foreground-kill armed (${resolved.size} ids)")
 
         // Shared dispatcher, not our own hook: quoted_message_frame is claimed by two other features too.
-        for (id in idSet) ForegroundKillDispatcher.kill(id)
+        for (id in idSet) ForegroundKillDispatcher.killWhen(id) { v -> servesBubbles(v, everywhere) }
 
         // XML-set foregrounds bypass the method hook; the attach clear catches those, the post catches the adapter race.
         for ((_, id) in resolved) {
             ViewThemeDispatcher.onId(id) { v ->
+                if (!servesBubbles(v, everywhere)) return@onId
                 if (v.foreground != null) v.foreground = null
                 v.post {
                     if (v.foreground != null) v.foreground = null
@@ -183,22 +191,26 @@ object BubbleColors {
         }
     }
 
+    /** The main look's colour serves every view; a chat theme's serves its own chat's views, when it tints the bubbles. */
+    private fun servesBubbles(v: View, everywhere: Boolean): Boolean =
+        everywhere || ChatThemes.of(v)?.tintsBubbles == true
+
     // ── Layer 3: restore rounded clip where Layer 2 removed the mask ─────────────────────────
 
-    private fun installRoundedOutlines(app: Application) {
-        applyRoundedOutline(app, "preview", topOnly = true)              // PDF preview = top corners only
-        applyRoundedOutline(app, "document_frame", topOnly = false)       // File/PDF bubble shape
-        applyRoundedOutline(app, "media_container_wrapper", topOnly = false)
-        applyRoundedOutline(app, "media_container", topOnly = false)
-        applyRoundedOutline(app, "thumb_0", topOnly = false)
-        applyRoundedOutline(app, "thumb_1", topOnly = false)
-        applyRoundedOutline(app, "thumb_2", topOnly = false)
-        applyRoundedOutline(app, "thumb_3", topOnly = false)
+    private fun installRoundedOutlines(app: Application, everywhere: Boolean) {
+        applyRoundedOutline(app, "preview", topOnly = true, everywhere)              // PDF preview = top corners only
+        applyRoundedOutline(app, "document_frame", topOnly = false, everywhere)       // File/PDF bubble shape
+        applyRoundedOutline(app, "media_container_wrapper", topOnly = false, everywhere)
+        applyRoundedOutline(app, "media_container", topOnly = false, everywhere)
+        applyRoundedOutline(app, "thumb_0", topOnly = false, everywhere)
+        applyRoundedOutline(app, "thumb_1", topOnly = false, everywhere)
+        applyRoundedOutline(app, "thumb_2", topOnly = false, everywhere)
+        applyRoundedOutline(app, "thumb_3", topOnly = false, everywhere)
         // Maps: clipping the location_bubble_frame overlay does not round the visible map, so clip map_holder and map_frame.
-        applyRoundedOutline(app, "map_frame", topOnly = false)               // static-location map outer (FrameLayout); skipped if WDSRoundedFrameLayout
-        applyRoundedOutline(app, "map_holder", topOnly = false)              // map widget itself (WaMapView)
-        applyRoundedOutline(app, "link_preview_frame", topOnly = false)      // link preview card (WebPagePreviewView)
-        applyRoundedOutline(app, "live_location_info_holder", topOnly = false) // live location info row (LinearLayout/FrameLayout per layout XML)
+        applyRoundedOutline(app, "map_frame", topOnly = false, everywhere)               // static-location map outer (FrameLayout); skipped if WDSRoundedFrameLayout
+        applyRoundedOutline(app, "map_holder", topOnly = false, everywhere)              // map widget itself (WaMapView)
+        applyRoundedOutline(app, "link_preview_frame", topOnly = false, everywhere)      // link preview card (WebPagePreviewView)
+        applyRoundedOutline(app, "live_location_info_holder", topOnly = false, everywhere) // live location info row (LinearLayout/FrameLayout per layout XML)
     }
 
     // ── Text + timestamp colours, per side. ──────────────────────────────────────────────────
@@ -243,12 +255,14 @@ object BubbleColors {
                 leftText, rightText, leftDate, rightDate)
             if (c != 0) tv.setTextColor(c)
         }
+        val mainText = leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0
         for (id in listOf(messageTextId, dateId)) {
             if (id == 0) continue
             ViewThemeDispatcher.onId(id) { v ->
                 val tv = v as? TextView ?: return@onId
                 paint(tv)                       // idempotent paint, every attach
-                armDateSideReassert(tv, paint)  // tag-guarded listener only
+                // Only a view something paints needs the listener, which is tag-guarded.
+                if (ChatThemes.owner(tv)?.paintsBubbleText ?: mainText) armDateSideReassert(tv, paint)
             }
         }
     }
@@ -264,8 +278,21 @@ object BubbleColors {
         val isText = messageTextId != 0 && id == messageTextId
         val isDate = dateId != 0 && id == dateId
         if (!isText && !isDate) return 0
+        // A chat theme with colours has its own, and 0 there is WhatsApp's colour: the main look is never borrowed.
+        val look = ChatThemes.owner(tv)
+        // Nothing to paint here, so the side walk below is not paid.
+        val paints = look?.paintsBubbleText ?: (leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0)
+        if (!paints) return 0
         // null = side unknown. Abstain rather than guess: a wrong side is a visibly wrong colour.
         val outgoing = isOutgoingBubble(tv, mainLayoutId) ?: return 0
+        if (look != null) {
+            return when {
+                isText && outgoing -> look.rightText
+                isText             -> look.leftText
+                isDate && outgoing -> look.rightDate
+                else               -> look.leftDate
+            }
+        }
         return when {
             isText && outgoing -> rightText
             isText             -> leftText
@@ -314,12 +341,13 @@ object BubbleColors {
         return false
     }
 
-    private fun applyRoundedOutline(app: Application, idName: String, topOnly: Boolean) {
+    private fun applyRoundedOutline(app: Application, idName: String, topOnly: Boolean, everywhere: Boolean) {
         val id = app.resources.waId(idName, app.packageName)
         if (id == 0) return
         val density = app.resources.displayMetrics.density
         val cornerRadius = 12f * density   // about WA's bubble corner radius
         ViewThemeDispatcher.onId(id) { v ->
+            if (!servesBubbles(v, everywhere)) return@onId
             // WDSRoundedFrameLayout self-clips; adding our outline would double-clip.
             if (v.javaClass.name.endsWith(".WDSRoundedFrameLayout")) return@onId
             // clipChildren=false is WhatsApp saying content overflows this box; a sticker draws past it on purpose.

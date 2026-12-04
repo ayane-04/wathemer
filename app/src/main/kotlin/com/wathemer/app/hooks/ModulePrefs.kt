@@ -4,6 +4,7 @@ package com.wathemer.app.hooks
 
 import android.content.SharedPreferences
 import android.os.SystemClock
+import com.wathemer.app.settings.prefs.GlassDefaults
 import com.wathemer.app.settings.prefs.Prefs
 import de.robv.android.xposed.XposedBridge
 import io.github.libxposed.api.XposedInterface
@@ -33,6 +34,13 @@ object ModulePrefs {
             return s
         }
     }
+
+    fun glassDrawsBubbles(p: SharedPreferences): Boolean =
+        p.getBoolean(Prefs.KEY_GLASS_ENABLED, false) && p.getBoolean(Prefs.KEY_GLASS_BUBBLES, GlassDefaults.GLASS_BUBBLES)
+
+    /** The media frame owns the photo, video, album, map and document corners: glass bubbles with no bubble shape pack on either side. */
+    fun mediaFrameOwns(p: SharedPreferences): Boolean =
+        glassDrawsBubbles(p) && p.getInt(Prefs.BUBBLE_STYLE_INCOMING, 0) == 0 && p.getInt(Prefs.BUBBLE_STYLE_OUTGOING, 0) == 0
 
     private fun fetch(): SharedPreferences? {
         val x = iface ?: return null

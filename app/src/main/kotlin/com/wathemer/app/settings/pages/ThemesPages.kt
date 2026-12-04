@@ -312,7 +312,7 @@ fun ThemesRoute() {
         val previous = undo
         ConfirmDialog(
             title = "Undo the last change?",
-            body = "Goes back to before the last theme. Works once.",
+            body = "Goes back to before the last theme or wallpaper. Works once.",
             confirmLabel = "Undo",
             onConfirm = {
                 undoing = false

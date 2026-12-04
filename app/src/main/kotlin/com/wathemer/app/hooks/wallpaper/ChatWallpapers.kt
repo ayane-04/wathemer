@@ -12,6 +12,7 @@ import android.os.Process
 import android.os.SystemClock
 import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.ActivityLifecycle
+import com.wathemer.app.hooks.ChatThemes
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.glass.GlassHook
@@ -75,16 +76,18 @@ object ChatWallpapers {
     fun jidOf(a: Activity, saved: Bundle?): String? =
         a.intent?.getStringExtra("jid")?.takeIf { it.isNotBlank() } ?: saved?.getString("jid")
 
-    /** The entry for this Conversation's chat, or null for the global wallpaper. */
+    /** The entry for this Conversation's chat, or for the chat behind an info screen whose chat has a theme; null for the global wallpaper. */
     fun entryFor(a: Activity, saved: Bundle?): ChatWallpaperLibrary.Entry? {
-        if (a.javaClass.name != CONVERSATION) return null
-        val jid = jidOf(a, saved) ?: return null
-        return entries().firstOrNull { it.jid == jid }
+        val jid = (if (a.javaClass.name == CONVERSATION) jidOf(a, saved) else ChatThemes.infoChatOf(a)) ?: return null
+        val entry = entries().firstOrNull { it.jid == jid } ?: return null
+        // A picture a chat theme made goes with the theme: it shows only while Chat themes is on.
+        return entry.takeUnless { ChatThemes.hidesWallpaper(it) }
     }
 
-    /** Inside the chat's onCreate: read the Intent, hand the decode off, return. Nothing here may touch a view. */
+    /** Inside the chat's onCreate, or its info screen's: read the Intent, hand the decode off, return. Nothing here may touch a view. */
     private fun prefetch(a: Activity, saved: Bundle?) {
-        if (a.javaClass.name != CONVERSATION) return
+        val cls = a.javaClass.name
+        if (cls != CONVERSATION && !ChatThemes.isInfoScreen(cls)) return
         // Snapshot reads only: the reload belongs to the first resume, where it already happens.
         if (!xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)) return
         val entry = entryFor(a, saved) ?: return
@@ -201,7 +204,7 @@ object ChatWallpapers {
         HookLog.hit("chat/wallpaperWarm")
     }
 
-    /** Deletes cached copies no entry names any more. Only with the feature on: an absent store reads as an empty list. */
+    /** Deletes cached copies no entry names. Only with the feature on: an absent store reads as an empty list. */
     private fun prune(app: Application) {
         if (!xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)) return
         val live = entries().map { it.stamp.toString() }.toHashSet()

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.dp
 import com.wathemer.app.settings.nav.NavController
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.preview.ThemeSnapshot
@@ -27,6 +28,9 @@ class PageHost(
 ) {
     /** The search overlay is open; the landing page's pill sets it and the root draws the overlay. */
     var searching by mutableStateOf(false)
+
+    /** How far a bar pinned to the foot of the page raises the messages, so one never covers the bar's button. */
+    var messageLift by mutableStateOf(0.dp)
 }
 
 val LocalPageHost = staticCompositionLocalOf<PageHost> { error("PageHost not provided") }

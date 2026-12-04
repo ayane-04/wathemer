@@ -7,7 +7,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlin.math.sqrt
 
-/** Five programs from shared fragments: the panes split refraction and light around their blur, a bubble's blur is baked into its bitmap so it runs both in one pass, a rim program gives a pane its sharp edge, and a cap program serves the flat stamps; iOS style adds six of its own. */
+/** The glass programs, assembled from shared fragments: panes split refraction and light around their blur, bubbles fuse both, plus a rim, a cap for flat stamps and iOS style's own. */
 object GlassShader {
 
     private const val TAG = "WaThemer.Shader"
@@ -1197,6 +1197,9 @@ object GlassShader {
         return rs
     }
 
+    /** The shared prelude, for a program of its own that has to draw on the same geometry. */
+    internal fun sharedPrelude(): String = COMMON
+
     /** The band after the corner-radius cap, shared so nothing disagrees; wider grows corner hemispheres. */
     fun effectiveBevel(params: GlassParams, w: Int, h: Int): Float {
         // The floor in dp at the surface's own density; a hard-coded density mis-sizes it off-device.
@@ -1461,7 +1464,7 @@ object GlassShader {
     /** The iOS bar's tone knots under the bar's light; main thread only, like every uniform push. */
     private val iosTone = FloatArray(9)
 
-    /** Push one surface's light uniforms; the gains arrive as parameters because writing them into params would rebuild the refraction chain per frame, and flatInteriorColor must read the same fresnelStrength. */
+    /** Push one surface's light uniforms; the gains are parameters because writing them into params would rebuild the refraction chain every frame. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun applyLightUniforms(
         rs: RuntimeShader,
