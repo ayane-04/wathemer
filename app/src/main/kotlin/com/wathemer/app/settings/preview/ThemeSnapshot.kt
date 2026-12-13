@@ -9,7 +9,9 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
 
 /** One shared snapshot for every settings screen; a pick anywhere updates every preview reading that field. */
 val LocalThemeSnapshot = compositionLocalOf<MutableState<ThemeSnapshot>> {
@@ -121,11 +123,21 @@ data class ThemeSnapshot(
     val wallpaperStamp: Long = 0L,
     val wallpaperDim: Int,
     val wallpaperBlur: Int,
+    /** Only enable for homescreen; a preview copy that puts a chat's own picture in clears it, since that picture always shows. */
+    val wallpaperHomeOnly: Boolean = false,
+    /** The chat screen wallpaper, which a chat preview shows while Only enable for homescreen is on; its file is not checked here. */
+    val chatScreen: ChatWallpaperLibrary.Entry? = null,
 
     // ── System bars (raw overrides, 0 = cascade; the cascade itself lives in toTokens) ──
     val systemBarsEnabled: Boolean,
     val statusBarBg: Int,
+
+    // ── Gradients, by pref key; a solid fill has no entry ──
+    val fills: Map<String, FillGradient> = emptyMap(),
 )
+
+/** The gradient of [key] while its From is still [value], the colour this snapshot holds; a copy that swapped the colour reads solid. */
+fun ThemeSnapshot.fillOf(key: String, value: Int): FillGradient? = fills[key]?.takeIf { it.from == value }
 
 /** Read every token from prefs once; cheap, the store is memory-resident. */
 fun snapshotFromPrefs(prefs: Prefs): ThemeSnapshot = ThemeSnapshot(
@@ -208,6 +220,10 @@ fun snapshotFromPrefs(prefs: Prefs): ThemeSnapshot = ThemeSnapshot(
     wallpaperPath = prefs.wallpaperPath,
     wallpaperDim = prefs.wallpaperDim,
     wallpaperBlur = prefs.wallpaperBlur,
+    wallpaperHomeOnly = prefs.wallpaperHomeOnly,
+    chatScreen = ChatWallpaperLibrary.chatScreenEntry(prefs),
+    // The previews draw no glass, so a gradient is read as it is stored.
+    fills = FillGradient.FILL_KEYS.mapNotNull { key -> FillGradient.read(key, false, prefs::getOverride)?.let { key to it } }.toMap(),
 )
 
 // ── Wallpaper updaters ───────────────────────────────────────────────────────
@@ -229,6 +245,14 @@ fun MutableState<ThemeSnapshot>.updateWallpaperDim(prefs: Prefs, v: Int) {
 fun MutableState<ThemeSnapshot>.updateWallpaperBlur(prefs: Prefs, v: Int) {
     value = value.copy(wallpaperBlur = v.coerceIn(0, 150))
     prefs.wallpaperBlur = v
+}
+fun MutableState<ThemeSnapshot>.updateWallpaperHomeOnly(prefs: Prefs, v: Boolean) {
+    value = value.copy(wallpaperHomeOnly = v)
+    prefs.wallpaperHomeOnly = v
+}
+// The library has written the store and the file already; this moves the previews with them.
+fun MutableState<ThemeSnapshot>.updateChatScreen(entry: ChatWallpaperLibrary.Entry?) {
+    value = value.copy(chatScreen = entry)
 }
 
 // ── Bubble shapes: per-side 1-based index into BubbleStyles.ALL (0 = off) ──────

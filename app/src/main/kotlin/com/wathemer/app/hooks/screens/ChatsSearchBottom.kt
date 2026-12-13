@@ -162,7 +162,7 @@ internal object ChatsSearchBottom {
         active = false
         homeAnim?.cancel()
         homeAnim = null
-        for (page in chatsPages.values.toList()) {
+        for (page in chatsPages.values.toMutableList()) {
             val st = ChatsHeaderScreen.peek(page.host.get() ?: continue) ?: continue
             runCatching { release(st, page.bar?.get()) }
         }

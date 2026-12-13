@@ -22,8 +22,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // Bump on every build that leaves this machine, or a log cannot be tied to a build.
-        versionCode = 317
-        versionName = "3.5.0"
+        versionCode = 333
+        versionName = "3.6.1"
         // The theme store a build reads: the real one, unless a test build is made with -PstoreStaging=true.
         buildConfigField("boolean", "STORE_STAGING", (project.findProperty("storeStaging") == "true").toString())
 

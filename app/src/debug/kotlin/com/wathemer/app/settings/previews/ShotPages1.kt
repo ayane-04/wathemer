@@ -136,7 +136,10 @@ fun Shot00_RootLargeFont() = PreviewHost {
 // The card's flag is process-wide, so every root preview sets it before the page composes.
 @Composable
 private fun CardDismissed(dismissed: Boolean) {
-    remember(dismissed) { UiFlags.movedDismissed.value = dismissed }
+    remember(dismissed) {
+        UiFlags.movedDismissed.value = dismissed
+        UiFlags.screensMovedDismissed.value = dismissed
+    }
 }
 
 // ── Colours, Unread badges, Selection mode, Status bar ──

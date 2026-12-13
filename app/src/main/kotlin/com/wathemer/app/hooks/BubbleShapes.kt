@@ -40,6 +40,12 @@ object BubbleShapes {
     private var underGlass = false
     private val glassKinds = arrayOf(GlassKind.NONE, GlassKind.NONE)
 
+    /** A mask side's gradient, incoming then outgoing; colour art takes none, as it takes no colour. */
+    private val gradients = arrayOfNulls<BubbleGradient>(2)
+
+    /** The factory fallback's one wrapper per side, as it makes a fresh copy on every call. */
+    private val fallbackWraps = arrayOfNulls<Drawable>(2)
+
     /** True when glass takes a mask pack as its edge: the switch is on and the phone is on Android 13 or later. */
     @Volatile private var glassMasks = false
 
@@ -131,6 +137,8 @@ object BubbleShapes {
         // Pre-warm so the inset hook has padding before the first bubble and pool threads never decode mid-build.
         if (incomingStyle != 0) prewarm(incomingStyle, dir = 2)
         if (outgoingStyle != 0) prewarm(outgoingStyle, dir = 3)
+        gradients[0] = maskGradient(incomingStyle, dir = 2, Prefs.BUBBLE_LEFT_BG, "bubble/gradientIn")
+        gradients[1] = maskGradient(outgoingStyle, dir = 3, Prefs.BUBBLE_RIGHT_BG, "bubble/gradientOut")
 
         if (tailed != null && extBuilder != null) {
             // dir is arg 2 on the tailed builder, arg 3 on ext (extra tag argument ahead of it).
@@ -140,6 +148,7 @@ object BubbleShapes {
                 "$TAG: leaf hooks armed; tailed=${tailed.name} ext=${extBuilder.name} " +
                     "(in=$incomingStyle out=$outgoingStyle)",
             )
+            if (gradients[0] != null || gradients[1] != null) installGradientWrap(app, classLoader)
         } else {
             installFactoryFallback(app, classLoader)
         }
@@ -290,6 +299,29 @@ object BubbleShapes {
         })
     }
 
+    /** The leaf builders must return a nine-patch, so a mask side's gradient wraps the factory's answer; a failure costs the gradient only. */
+    private fun installGradientWrap(app: Application, classLoader: ClassLoader) {
+        try {
+            val factory = Deobfuscator.loadBubbleDrawableMethod(app, classLoader)
+            if (factory == null) {
+                XposedBridge.log("$TAG: bubble factory unresolved; a pack's gradient stays at its first colour")
+                HookLog.skip("BubbleShapes/gradients", "bubble factory unresolved")
+                return
+            }
+            XposedBridge.hookMethod(factory, object : XC_MethodHook() {
+                override fun afterHookedMethod(p: MethodHookParam) {
+                    val dir = p.args.getOrNull(0) as? Int ?: return
+                    val gradient = gradientFor(dir) ?: return
+                    val d = p.result as? Drawable ?: return
+                    p.result = GradientBubble.of(d, gradient)
+                }
+            })
+            for (g in gradients) g?.arm(classLoader)
+        } catch (t: Throwable) {
+            HookLog.fail("BubbleShapes/gradients", t)
+        }
+    }
+
     /** Fallback when leaf builders fail to resolve: factory keyed on direction, so grouped messages keep a tail. */
     private fun installFactoryFallback(app: Application, classLoader: ClassLoader) {
         val factory = Deobfuscator.loadBubbleDrawableMethod(app, classLoader)
@@ -303,15 +335,34 @@ object BubbleShapes {
                 val dir = p.args.getOrNull(0) as? Int ?: return
                 val style = styleFor(dir)
                 if (style == 0) return
+                val gradient = gradientFor(dir)
+                val side = if (dir == 3) 1 else 0
+                // One wrapper per side: a fresh copy on every call would give every row masks of its own.
+                if (gradient != null) fallbackWraps[side]?.let { p.result = it; return }
                 val shaped = loadBase(style, dir, ext = false)
                     ?.constantState?.newDrawable()?.mutate() ?: return
                 assetName(style, dir, ext = false)?.let { tintUnlessColourArt(shaped, dir, it) }
-                p.result = shaped
+                p.result = if (gradient == null) shaped else GradientBubble.of(shaped, gradient).also { fallbackWraps[side] = it }
             }
         })
         XposedBridge.log(
             "$TAG: FALLBACK factory hook armed on ${factory.name}; grouped bubbles will keep a tail",
         )
+        for (g in gradients) g?.arm(classLoader)
+    }
+
+    /** The gradient a side with a mask pack takes; null for no pack, colour art or a solid fill. */
+    private fun maskGradient(style: Int, dir: Int, key: String, ledger: String): BubbleGradient? {
+        if (style == 0) return null
+        val name = assetName(style, dir, ext = false) ?: return null
+        if (isColourArtwork(name)) return null
+        return BubbleGradient.read(xprefs, key, ledger)
+    }
+
+    private fun gradientFor(dir: Int): BubbleGradient? = when (BubbleSide.of(dir)) {
+        BubbleSide.OUTGOING -> gradients[1]
+        BubbleSide.INCOMING -> gradients[0]
+        BubbleSide.CENTERED -> null
     }
 
     /** Text-inset override. Known defect kept on purpose; any fix must derive from WA's Rect or the styles that look right today regress. */

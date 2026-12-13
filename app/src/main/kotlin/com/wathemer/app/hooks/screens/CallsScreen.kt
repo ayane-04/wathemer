@@ -1,4 +1,4 @@
-// The Calls and Communities tabs' options: cards per section, the actions shelf, call chips, missed calls and the call log groups.
+// The Calls and Communities tabs' options: cards per section, the actions shelf, call chips and missed calls; the call log groups answer in ServerSettings.
 package com.wathemer.app.hooks.screens
 
 import android.app.Application
@@ -6,6 +6,7 @@ import android.content.res.Resources
 import android.view.View
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.IOS_STYLE
 import com.wathemer.app.hooks.glass.PageCard
 import com.wathemer.app.hooks.glass.glassTint
@@ -66,8 +67,12 @@ internal object CallsScreen {
         if (ScreenOpts.on(ScreenOptions.CALLS_MISSED)) {
             if (CallsIds.callRow == 0 || CallsIds.contactName == 0) {
                 HookLog.skip("screens/calls/missed", "the call row ids are unresolved")
+            } else if (!ScreenOpts.glass && CallsIds.callsList == 0) {
+                HookLog.skip("screens/calls/missed", "the Calls list's id is unresolved")
             } else {
                 HookLog.arm("screens/calls/missed")
+                // Without glass no page card seats the backdrop, so the list does as it attaches.
+                if (!ScreenOpts.glass) ViewThemeDispatcher.onId(CallsIds.callsList) { v -> CallsSeat.seatPlain(v) }
             }
         }
         if (ScreenOpts.on(ScreenOptions.COMMUNITIES_STYLE)) {
@@ -77,7 +82,6 @@ internal object CallsScreen {
                 HookLog.arm("screens/communities/cards")
             }
         }
-        if (ScreenOpts.on(ScreenOptions.CALLS_GROUPS)) step("calls/groups") { CallsGroups.install(app) }
         if (ScreenOpts.on(ScreenOptions.CALLS_BUTTON)) step("calls/chips") { CallsChips.install() }
     }
 

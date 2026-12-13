@@ -2,12 +2,15 @@
 package com.wathemer.app.hooks.screens
 
 import android.app.Application
+import android.content.res.ColorStateList
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -171,6 +174,11 @@ internal object ChatsListMarks {
         MarksBackground(list, Marks(list)).install()
     }
 
+    /** Marks over the fill the list paints itself, for a list with no glass behind it. */
+    fun seatOver(list: View) {
+        MarksOverFill(list, Marks(list)).install()
+    }
+
     /** The unread accent token, else the theme's primary, else WhatsApp's own green. */
     private fun accentColour(): Int {
         val p = ModulePrefs.open()
@@ -180,9 +188,9 @@ internal object ChatsListMarks {
         return if (primary != 0) primary else Prefs.DEFAULT_PRIMARY
     }
 
-    /** 1 over a dark surface, 0 over a light one: night mode in New Glass Style, else the tint's luma, which is the wallpaper's darkness. */
+    /** 1 over a dark surface, 0 over a light one: night mode without glass or in New Glass Style, else the tint's luma, which is the wallpaper's darkness. */
     private fun surfaceDark(v: View): Float {
-        if (IOS_STYLE) return if (isNight(v)) 1f else 0f
+        if (!ScreenOpts.glass || IOS_STYLE) return if (isNight(v)) 1f else 0f
         val c = glassTint(255)
         return ((0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)) / 255f).coerceIn(0f, 1f)
     }
@@ -213,7 +221,7 @@ internal object ChatsListMarks {
     private fun inChatsList(v: View): Boolean {
         (v.getTag(scopeTag) as? Boolean)?.let { return it }
         if (v.parent == null) return false
-        val ok = chatsPageOf(v) != null
+        val ok = if (ScreenOpts.glass) chatsPageOf(v) != null else ScreensPlainChats.homePageOf(v) != null
         v.setTag(scopeTag, ok)
         return ok
     }
@@ -464,5 +472,108 @@ internal object ChatsListMarks {
 
         @Deprecated("Deprecated in Drawable", ReplaceWith("PixelFormat.TRANSLUCENT"))
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** The list's own fill with the marks over it: a tint, filter or alpha meant for the list reaches the fill and never the marks. */
+    private class MarksOverFill(private val host: View, private val marks: Marks) : Drawable(), Drawable.Callback {
+
+        private var fill: Drawable? = null
+
+        private var loggedThrow = false
+
+        private val preDraw = ViewTreeObserver.OnPreDrawListener {
+            try {
+                // Whatever replaced the list's background becomes the fill, and the marks go back over it.
+                val now = host.background
+                if (now !== this) adopt(now)
+                if (marks.collect()) invalidateSelf()
+            } catch (t: Throwable) {
+                if (!loggedThrow) {
+                    loggedThrow = true
+                    HookLog.fail("screens/chatsList/unread", t)
+                }
+            }
+            true
+        }
+
+        private val attach = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                v.viewTreeObserver.addOnPreDrawListener(preDraw)
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                runCatching { v.viewTreeObserver.removeOnPreDrawListener(preDraw) }
+            }
+        }
+
+        fun install() {
+            adopt(host.background)
+            host.addOnAttachStateChangeListener(attach)
+            if (host.isAttachedToWindow) host.viewTreeObserver.addOnPreDrawListener(preDraw)
+        }
+
+        /** The fill is taken first, so the view's tint reaches it in the swap; the view then drops the fill's callback, and ours replaces it. */
+        private fun adopt(d: Drawable?) {
+            if (fill !== d) {
+                fill?.callback = null
+                fill = d
+                // The wrapper's bounds change only when the list's size does, so a fill adopted later takes them here.
+                d?.bounds = bounds
+            }
+            host.background = this
+            d?.callback = this
+        }
+
+        override fun draw(canvas: Canvas) {
+            fill?.draw(canvas)
+            marks.draw(canvas)
+        }
+
+        override fun onBoundsChange(bounds: Rect) {
+            fill?.bounds = bounds
+        }
+
+        override fun onStateChange(state: IntArray): Boolean = fill?.setState(state) == true
+
+        override fun isStateful(): Boolean = fill?.isStateful == true
+
+        override fun onLayoutDirectionChanged(layoutDirection: Int): Boolean = fill?.setLayoutDirection(layoutDirection) == true
+
+        override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+            fill?.setVisible(visible, restart)
+            return super.setVisible(visible, restart)
+        }
+
+        override fun mutate(): Drawable {
+            fill?.mutate()
+            return this
+        }
+
+        override fun setTintList(tint: ColorStateList?) {
+            fill?.setTintList(tint)
+        }
+
+        override fun setTintBlendMode(blendMode: BlendMode?) {
+            fill?.setTintBlendMode(blendMode)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fill?.alpha = alpha
+        }
+
+        override fun getAlpha(): Int = fill?.alpha ?: 255
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fill?.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Drawable", ReplaceWith("PixelFormat.TRANSLUCENT"))
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+        override fun invalidateDrawable(who: Drawable) = invalidateSelf()
+
+        override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) = scheduleSelf(what, `when`)
+
+        override fun unscheduleDrawable(who: Drawable, what: Runnable) = unscheduleSelf(what)
     }
 }

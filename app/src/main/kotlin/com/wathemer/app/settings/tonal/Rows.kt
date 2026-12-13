@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -39,12 +40,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.preview.brush
 import com.wathemer.app.settings.registry.Setting
+import com.wathemer.app.util.FillGradient
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -65,6 +70,10 @@ private fun RowShell(modifier: Modifier, compact: Boolean, gap: Dp = TonalDims.R
 
 private fun Modifier.tap(onClick: () -> Unit): Modifier =
     clickable(interactionSource = null, indication = TonalPress, role = Role.Button, onClick = onClick)
+
+/** The tap and the Expanded or Collapsed state on one node, since Compose gives each accessibility node only its own state. */
+internal fun Modifier.foldToggle(open: Boolean, onToggle: () -> Unit): Modifier =
+    tap(onToggle).semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
 
 /** Title with an optional summary under it, taking the row's remaining width. */
 @Composable
@@ -138,16 +147,20 @@ fun SwitchRow(
             RowText(setting.title, subtitle, Modifier.padding(vertical = TonalDims.RowMainPadV))
             TonalSwitch(checked, null)
         }
-        if (note != null) {
-            Text(
-                note,
-                style = TonalType.NoteInline,
-                modifier = Modifier
-                    .pullUp(TonalDims.InlineNoteOffset)
-                    .padding(start = TonalDims.InlineNotePadH, end = TonalDims.InlineNotePadH, bottom = TonalDims.InlineNotePadBottom),
-            )
-        }
+        if (note != null) InlineNote(note)
     }
+}
+
+/** A note inside a tile, under its row, drawn the same for every kind of row that has one. */
+@Composable
+private fun InlineNote(note: String) {
+    Text(
+        note,
+        style = TonalType.NoteInline,
+        modifier = Modifier
+            .pullUp(TonalDims.InlineNoteOffset)
+            .padding(start = TonalDims.InlineNotePadH, end = TonalDims.InlineNotePadH, bottom = TonalDims.InlineNotePadBottom),
+    )
 }
 
 /** A negative margin: the content moves up by [offset] and the space it takes shrinks with it. */
@@ -175,11 +188,11 @@ fun PickerRow(setting: Setting, value: String, onClick: () -> Unit) {
     }
 }
 
-/** [global] is null for a core colour, true when the row follows the global colour, false when it holds its own. */
+/** [global] is null for a core colour, true when the row follows the global colour, false when it holds its own; a [gradient] fills the swatch. */
 @Composable
-fun ColourRow(setting: Setting, color: Int, global: Boolean?, onClick: () -> Unit, onReset: () -> Unit) {
+fun ColourRow(setting: Setting, color: Int, global: Boolean?, onClick: () -> Unit, onReset: () -> Unit, gradient: FillGradient? = null) {
     RowShell(Modifier.tap(onClick), compact = false, gap = TonalDims.ColourRowGap) {
-        Swatch(color)
+        Swatch(color, gradient)
         Text(setting.title, style = TonalType.RowTitle, modifier = Modifier.weight(1f).padding(vertical = TonalDims.RowMainPadV))
         when (global) {
             true -> GlobalChip()
@@ -189,16 +202,17 @@ fun ColourRow(setting: Setting, color: Int, global: Boolean?, onClick: () -> Uni
     }
 }
 
-/** The colour over a checkerboard and a ring; an opaque colour hides both, so they are only drawn for a translucent one. */
+/** The colour over a checkerboard and a ring; an opaque colour hides both, so they are only drawn for a translucent one, or a translucent end of a gradient. */
 @Composable
-private fun Swatch(argb: Int) {
+internal fun Swatch(argb: Int, gradient: FillGradient? = null) {
     val fill = Color(argb)
+    val translucent = fill.alpha < 1f || (gradient != null && Color(gradient.to).alpha < 1f)
     Box(
         Modifier
             .size(TonalDims.SwatchSize)
             .clip(CircleShape)
             .drawBehind {
-                if (fill.alpha < 1f) {
+                if (translucent) {
                     val cell = (TonalDims.SwatchChecker / 2).toPx()
                     val steps = ceil(size.width / cell).toInt()
                     for (x in 0 until steps) {
@@ -209,19 +223,56 @@ private fun Swatch(argb: Int) {
                     val ring = TonalDims.SwatchRing.toPx()
                     drawCircle(TonalColors.Line14, radius = size.minDimension / 2f - ring / 2f, style = Stroke(ring))
                 }
-                drawRect(fill)
+                if (gradient == null) drawRect(fill) else drawRect(gradient.brush())
             },
     )
 }
 
 // ── Action row and list rows ──
 
-/** A tile that does something: a neutral chip from [glyph] or any [lead], then the title and a summary. */
+/** A tile that does something: a neutral chip from [glyph] or any [lead], then the title and a summary; a [note] under them taps with them. */
 @Composable
-fun ActionRow(title: String, summary: String? = null, glyph: Glyph? = null, lead: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    RowShell(Modifier.tap(onClick), compact = false) {
-        if (lead != null) lead() else if (glyph != null) GlyphChip(glyph, NeutralTone)
-        RowText(title, summary.orEmpty())
+fun ActionRow(
+    title: String,
+    summary: String? = null,
+    glyph: Glyph? = null,
+    lead: (@Composable () -> Unit)? = null,
+    note: String? = null,
+    onClick: () -> Unit,
+) {
+    if (note == null) {
+        RowShell(Modifier.tap(onClick), compact = false) {
+            ActionLead(glyph, lead)
+            RowText(title, summary.orEmpty())
+        }
+        return
+    }
+    Column(Modifier.tap(onClick)) {
+        RowShell(Modifier, compact = false) {
+            ActionLead(glyph, lead)
+            RowText(title, summary.orEmpty())
+        }
+        InlineNote(note)
+    }
+}
+
+@Composable
+private fun ActionLead(glyph: Glyph?, lead: (@Composable () -> Unit)?) {
+    if (lead != null) lead() else if (glyph != null) GlyphChip(glyph, NeutralTone)
+}
+
+// ── Fold row ──
+
+/** A tile that opens in place: the row toggles and turns its chevron, and [content] shows under it while [open]. */
+@Composable
+fun FoldRow(title: String, summary: String, glyph: Glyph?, open: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    Column {
+        RowShell(Modifier.foldToggle(open, onToggle), compact = false) {
+            ActionLead(glyph, null)
+            RowText(title, summary)
+            GlyphIcon(Glyph.ChevronRight, TonalColors.Muted, TonalDims.NoteGlyph, Modifier.rotate(if (open) 90f else 0f))
+        }
+        if (open) content()
     }
 }
 
@@ -268,14 +319,20 @@ fun ThemeRow(name: String, description: String, badge: Pair<Int, Int>, onClick: 
 @Composable
 fun ChatWallRow(name: String, description: String, bitmap: ImageBitmap?, dim: Int, onClick: () -> Unit) {
     RowShell(Modifier.tap(onClick), compact = false) {
-        LeadFrame {
-            Box(Modifier.fillMaxSize().background(TonalColors.PreviewBg))
-            if (bitmap != null) {
-                Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                if (dim > 0) Box(Modifier.fillMaxSize().background(Color(WallpaperImage.DIM_COLOR).copy(alpha = dim / 100f)))
-            }
-        }
+        ChatWallLead(bitmap, dim)
         RowText(name, description)
+    }
+}
+
+/** A chat wallpaper's picture under the dim it will get, on the plain surface. */
+@Composable
+fun ChatWallLead(bitmap: ImageBitmap?, dim: Int) {
+    LeadFrame {
+        Box(Modifier.fillMaxSize().background(TonalColors.PreviewBg))
+        if (bitmap != null) {
+            Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (dim > 0) Box(Modifier.fillMaxSize().background(Color(WallpaperImage.DIM_COLOR).copy(alpha = dim / 100f)))
+        }
     }
 }
 
@@ -355,9 +412,14 @@ fun GroupScope.actionRow(
     glyph: Glyph? = null,
     setting: Setting? = null,
     lead: (@Composable () -> Unit)? = null,
+    note: () -> String? = { null },
     onClick: () -> Unit,
 ) {
-    tile(key, setting) { ActionRow(title(), summary(), glyph, lead, onClick) }
+    tile(key, setting) { ActionRow(title(), summary(), glyph, lead, note(), onClick) }
+}
+
+fun GroupScope.foldRow(setting: Setting, glyph: Glyph, open: () -> Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    tile(setting, setting) { FoldRow(setting.title, setting.subtitle, glyph, open(), onToggle, content) }
 }
 
 fun GroupScope.themeRow(key: Any, name: String, description: String, badge: Pair<Int, Int>, onClick: () -> Unit) {

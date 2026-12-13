@@ -18,6 +18,8 @@ object StoreInstall {
         data class PackAdded(val replaced: Boolean, val problems: List<String>) : Result
         /** A wallpaper, kept on this phone until Apply; [replaced] is true when it took the place of an older copy. */
         data class WallpaperSaved(val replaced: Boolean) : Result
+        /** An emoji set kept in the library until Apply; [replaced] is true when it took the place of an older copy. */
+        data class EmojiAdded(val replaced: Boolean) : Result
         data object AlreadySaved : Result
         data object NeedsNewerApp : Result
         data object NoSpace : Result

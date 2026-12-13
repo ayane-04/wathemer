@@ -13,6 +13,7 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.LayerDrawable
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -53,22 +54,23 @@ internal class PaneRound(
 ) : ViewOutlineProvider() {
     private var builtW = -1
     private var builtH = -1
+    private var top = insetY.toInt()
 
-    /** True when the view's size has moved since the outline was last rebuilt for it. */
-    fun needsRebuild(w: Int, h: Int): Boolean {
-        if (w == builtW && h == builtH) return false
+    /** True when the view's size, or the outline's [top] in the view's pixels, has moved since the outline was last rebuilt for it. */
+    fun needsRebuild(w: Int, h: Int, top: Int = insetY.toInt()): Boolean {
+        if (w == builtW && h == builtH && top == this.top) return false
         builtW = w
         builtH = h
+        this.top = top
         return true
     }
 
     override fun getOutline(view: View, outline: Outline) {
         val l = insetX.toInt()
-        val t = insetY.toInt()
         val r = view.width - l
-        val b = view.height - t
-        if (r <= l || b <= t) return
-        outline.setRoundRect(l, t, r, b, radius)
+        val b = view.height - insetY.toInt()
+        if (r <= l || b <= top) return
+        outline.setRoundRect(l, top, r, b, radius)
     }
 }
 
@@ -408,7 +410,7 @@ internal class FrostMoveWatch(private val host: View) :
     override fun onPreDraw(): Boolean {
         // A frost inset into part of the view still samples by position.
         val bg = host.background
-        val frosted = bg is FrostDrawable || (bg is DrawableWrapper && bg.drawable is FrostDrawable)
+        val frosted = isFrost(bg) || (bg is LayerDrawable && frostLayer(bg))
         if (!frosted || !host.isShown || host.width <= 0) return true
         host.getLocationOnScreen(at)
         if (at[0] != lastX || at[1] != lastY) {
@@ -417,5 +419,13 @@ internal class FrostMoveWatch(private val host: View) :
             host.invalidate()
         }
         return true
+    }
+
+    private fun isFrost(d: Drawable?): Boolean = d is FrostDrawable || (d is DrawableWrapper && d.drawable is FrostDrawable)
+
+    /** A press ripple over a frost, as a call chip wears, samples by position all the same. */
+    private fun frostLayer(bg: LayerDrawable): Boolean {
+        for (i in 0 until bg.numberOfLayers) if (isFrost(bg.getDrawable(i))) return true
+        return false
     }
 }

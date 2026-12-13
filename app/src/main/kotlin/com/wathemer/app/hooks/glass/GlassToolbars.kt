@@ -1118,6 +1118,7 @@ internal fun injectToolbarGlass(header: View, pagerHolderId: Int) {
             syncListCard()
             syncUpdatesCard()
             syncToolbarTitle()
+            if (WaeCompat.enabled) syncWaeNameRow()
         } catch (t: Throwable) {
             if (!loggedHomeSyncThrow) {
                 loggedHomeSyncThrow = true

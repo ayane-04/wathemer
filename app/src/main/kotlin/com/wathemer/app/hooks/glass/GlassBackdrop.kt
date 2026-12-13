@@ -16,6 +16,7 @@ import android.widget.ImageView
 import com.wathemer.app.glass.BitmapBlur
 import com.wathemer.app.glass.FrostDrawable
 import com.wathemer.app.glass.WallpaperRecord
+import com.wathemer.app.glass.WallpaperStill
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -66,16 +67,28 @@ internal fun boxRadiusFor(sigmaCopy: Float): Int {
 
 private val matrixVals = FloatArray(9)
 
-/** Source px to screen px: the view's own matrix once laid out, else the centre-crop ratio it will apply. */
+/** Source px to screen px: the view's mapping once laid out, else the centre-crop ratio it will apply. */
 private fun cropScaleOf(img: ImageView, src: Bitmap): Float {
     if (img.width > 0) {
-        img.imageMatrix.getValues(matrixVals)
+        viewMatrixOf(img, src).getValues(matrixVals)
         val s = matrixVals[Matrix.MSCALE_X]
         if (s > 0.01f) return s
     }
     val dm = img.resources.displayMetrics
     return maxOf(dm.widthPixels / src.width.toFloat(), dm.heightPixels / src.height.toFloat()).coerceAtLeast(0.01f)
 }
+
+/** The bitmap [img] shows: its own, or the still a drawable with none of its own makes at the view's size. */
+private fun sourceOf(img: ImageView): Bitmap? = when (val d = img.drawable) {
+    is BitmapDrawable -> d.bitmap
+    is WallpaperStill -> if (img.width > 0 && img.height > 0) d.still(img.width, img.height) else null
+    else -> null
+}
+
+/** Source px to view px: the ImageView's own matrix for a bitmap, a plain stretch for a still made in the view's shape. */
+private fun viewMatrixOf(img: ImageView, src: Bitmap): Matrix =
+    if (img.drawable is WallpaperStill) Matrix().apply { setScale(img.width / src.width.toFloat(), img.height / src.height.toFloat()) }
+    else img.imageMatrix
 
 /** The shrunk copies for one source bitmap at one dim; the pair is the identity, not the bitmap alone. */
 private class Shrunk(
@@ -104,7 +117,8 @@ internal fun wallpaperImageOf(host: View): ImageView? {
 
 private fun imageOn(decor: View): ImageView? {
     val tagged = decor.getTag(wallpaperImageTag) as? ImageView
-    if (tagged != null && tagged.parent != null) return tagged
+    // Edit message's tag lends a picture from another window; a window kept through a rebuild can name one that left it.
+    if (tagged != null && (tagged.isAttachedToWindow || tagged.rootView === decor)) return tagged
     if (decor.getTag(wallpaperMissTag) != null) return null
     // One walk per decor: an inject that predates the tag is repaired here, a real miss is remembered.
     val found = decor.findViewWithTag<View>("wt_wallpaper") as? ImageView
@@ -135,7 +149,7 @@ internal fun dimAlpha255(dim: View): Int {
 /** This window's record, rebuilt when the ImageView's bitmap or dim changed, placements refreshed when the geometry did. */
 internal fun wallpaperRecordOf(host: View): WallpaperRecord? {
     val img = wallpaperImageOf(host) ?: return null
-    val src = (img.drawable as? BitmapDrawable)?.bitmap ?: return null
+    val src = sourceOf(img) ?: return null
     val dimAlpha = dimAlphaOf(img)
     var rec = img.getTag(wallpaperRecordTag) as? WallpaperRecord
     if (rec == null || rec.src !== src || rec.dimAlpha != dimAlpha) {
@@ -216,7 +230,7 @@ private fun copySigma(src: Bitmap, copy: Bitmap, radius: Int, passes: Int, cropS
     return texels * (src.width.toFloat() / copy.width) * cropScale
 }
 
-/** Shrunk to original to imageMatrix to screen; one definition for every bitmap the record carries, so their placements cannot drift. */
+/** Shrunk to original to view to screen; one definition for every bitmap the record carries, so their placements cannot drift. */
 private fun wallpaperPlacement(
     img: ImageView,
     src: Bitmap,
@@ -224,7 +238,7 @@ private fun wallpaperPlacement(
 ): Matrix {
     val m = Matrix()
     m.setScale(src.width.toFloat() / shrunk.width, src.height.toFloat() / shrunk.height)
-    m.postConcat(img.imageMatrix)
+    m.postConcat(viewMatrixOf(img, src))
     val at = IntArray(2)
     img.getLocationOnScreen(at)
     m.postTranslate(at[0].toFloat(), at[1].toFloat())

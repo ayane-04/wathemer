@@ -119,8 +119,11 @@ object ChatBubbles {
     /** True when the chat of this call has its own shape for the side, so it pads for that and the main look's inset stands down. */
     internal fun ownsSide(target: Any?, direction: Int): Boolean = glassSideOf(target, direction) != null
 
+    /** True while the hooks can find a bubble's chat: a route is armed, and it has reached an Activity or not yet missed one. */
+    internal fun reachesOwner(): Boolean = route != null && (ownerSeen || !ownerMissed)
+
     /** True when the chat [v] sits in has a shape glass really draws and the glass hook can reach its owner, so the media frame leaves its rows to WhatsApp. */
-    internal fun shapesGlass(v: View): Boolean = route != null && (ownerSeen || !ownerMissed) && ChatThemes.of(v)?.drawsPack == true
+    internal fun shapesGlass(v: View): Boolean = reachesOwner() && ChatThemes.of(v)?.drawsPack == true
 
     /** Loads a themed chat's packs, and what glass makes of them, off the UI thread, so its first rows decode nothing. */
     internal fun prewarm(look: ChatThemes.Look) {
@@ -271,7 +274,7 @@ object ChatBubbles {
         if (!look.colours) return null
 
         // The theme's colour on a copy. A mask the main look shapes keeps its own tint rule; colour art takes none.
-        val own = source.constantState?.newDrawable()?.mutate() ?: return null
+        val own = GradientBubble.unwrap(source).constantState?.newDrawable()?.mutate() ?: return null
         val kind = if (shapes) BubbleShapes.mainKind(dir) else BubbleShapes.GlassKind.NONE
         own.colorFilter = when (kind) {
             BubbleShapes.GlassKind.ART -> null

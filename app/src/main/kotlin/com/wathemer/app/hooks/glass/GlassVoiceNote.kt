@@ -3,7 +3,6 @@ package com.wathemer.app.hooks.glass
 
 import android.app.Application
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.view.View
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaIds
@@ -18,9 +17,6 @@ internal object GlassVoiceNote {
     private const val WAVEFORM = "com.whatsapp.media.conversation.waveforms.VoiceVisualizer"
 
     private const val BARS = "glass/voiceNote/bars"
-
-    /** A bar's thickness as a share of WhatsApp's; its height is kept. */
-    private const val BAR_SHARE = 0.65f
 
     private val barsKey = tagKey("wathemer-voice-bars")
 
@@ -63,14 +59,14 @@ internal object GlassVoiceNote {
     /** The waveform paints through its tagged stand-in canvas, which lets go of the real one after the draw. */
     private val drawHook = object : XC_MethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
-            val bars = (param.thisObject as? View)?.getTag(barsKey) as? BarsCanvas ?: return
+            val bars = (param.thisObject as? View)?.getTag(barsKey) as? VoiceBarsCanvas ?: return
             val real = param.args[0] as? Canvas ?: return
             bars.target = real
             param.args[0] = bars
         }
 
         override fun afterHookedMethod(param: MethodHookParam) {
-            ((param.thisObject as? View)?.getTag(barsKey) as? BarsCanvas)?.target = null
+            ((param.thisObject as? View)?.getTag(barsKey) as? VoiceBarsCanvas)?.target = null
         }
     }
 
@@ -79,54 +75,12 @@ internal object GlassVoiceNote {
         if (v.getTag(barsKey) != null) return
         val player = (v.parent as? View)?.parent as? View ?: return
         if (player.id != playerId) return
-        v.setTag(barsKey, BarsCanvas())
+        v.setTag(barsKey, VoiceBarsCanvas(::noteBars))
     }
 
     private fun noteBars() {
         if (barsLogged) return
         barsLogged = true
         HookLog.hit(BARS, "thin bars")
-    }
-
-    /** Stands in for the canvas while the waveform paints: it calls only getWidth, getHeight, save, clipRect, restore, drawLine and drawCircle. */
-    private class BarsCanvas : Canvas() {
-        @JvmField var target: Canvas? = null
-
-        override fun getWidth(): Int = target?.width ?: 0
-
-        override fun getHeight(): Int = target?.height ?: 0
-
-        override fun save(): Int = target?.save() ?: 0
-
-        override fun restore() {
-            target?.restore()
-        }
-
-        override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean =
-            target?.clipRect(left, top, right, bottom) ?: false
-
-        override fun drawCircle(cx: Float, cy: Float, radius: Float, paint: Paint) {
-            target?.drawCircle(cx, cy, radius, paint)
-        }
-
-        override fun drawLine(startX: Float, startY: Float, stopX: Float, stopY: Float, paint: Paint) {
-            val out = target ?: return
-            val was = paint.strokeWidth
-            // A bar is a vertical line; anything else is not WhatsApp's waveform and draws as it came.
-            if (startX != stopX || !(was > 0f)) {
-                out.drawLine(startX, startY, stopX, stopY, paint)
-                return
-            }
-            // The round caps shrink with the stroke, so the line grows by the difference to keep the bar's height.
-            val grow = was * (1f - BAR_SHARE) / 2f
-            val down = if (stopY >= startY) 1f else -1f
-            paint.strokeWidth = was * BAR_SHARE
-            try {
-                out.drawLine(startX, startY - down * grow, stopX, stopY + down * grow, paint)
-            } finally {
-                paint.strokeWidth = was
-            }
-            noteBars()
-        }
     }
 }

@@ -41,6 +41,7 @@ import com.wathemer.app.settings.preview.LocalPreviewWallpaper
 import com.wathemer.app.settings.preview.updateWallpaperBlur
 import com.wathemer.app.settings.preview.updateWallpaperDim
 import com.wathemer.app.settings.preview.updateWallpaperEnabled
+import com.wathemer.app.settings.preview.updateWallpaperHomeOnly
 import com.wathemer.app.settings.preview.updateWallpaperPath
 import com.wathemer.app.settings.tonal.LocalPageHost
 import com.wathemer.app.settings.tonal.reseed
@@ -382,6 +383,107 @@ fun Shot00_WallpaperToggledOff() = PreviewHost(WallpaperStack) {
     WallpaperRoute()
 }
 
+// Only enable for homescreen on: the switch under Blur reads on, and the wallpaper card is unchanged.
+@Preview(name = "00 wallpaper home only", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperHomeOnly() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample()
+}
+
+// The switch tapped on through the semantics tree, as a finger would, on the route itself.
+@Preview(name = "00 wallpaper home only tapped", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperHomeOnlyTapped() = PreviewHost(WallpaperStack) {
+    TapSwitch("Only enable for homescreen")
+    WallpaperRoute()
+}
+
+// A chat preview with Only enable for homescreen on: the doodle stands for WhatsApp's own chat wallpaper.
+@Preview(name = "00 bubbles home only", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_BubblesHomeOnly() = PreviewHost(BubblesStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    ChatBubblesPage()
+}
+
+// ── Select Chat Screen Wallpaper ──
+
+// The switch on with a chat screen wallpaper set: the row under it shows the picture under its dim, and the note under the row.
+@Preview(name = "00 wallpaper chat screen", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreen() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen)
+}
+
+// A save in flight: the row says so under its title.
+@Preview(name = "00 wallpaper chat screen saving", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreenSaving() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen, savingChatScreen = true)
+}
+
+@Preview(name = "00 wallpaper chat screen large font", widthDp = 412, heightDp = 1400, fontScale = 2f, device = TALL, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreenLargeFont() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen)
+}
+
+// A short phone: the note wraps and the page scrolls under the bar.
+@Preview(name = "00 wallpaper chat screen short", widthDp = 360, heightDp = 640, device = SHORT, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreenShort() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen)
+}
+
+// Its editor is the chat wallpaper editor with no readable id under the name, and taking it away goes back to WhatsApp's wallpaper.
+@Preview(name = "00 wallpaper chat screen editor", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreenEditor() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen)
+    val bitmap = LocalPreviewWallpaper.current?.asImageBitmap()
+    ThemeDialog(onDismiss = {}) {
+        ChatWallpaperEditorContent(
+            SampleScreen, bitmap, host.prefs, onReplace = {}, onRemove = {}, onChanged = {}, onDone = {}, support = null,
+            write = { dim, blur -> ChatWallpaperLibrary.setChatScreenDimBlur(host.prefs, SampleScreen, dim, blur) },
+        )
+    }
+}
+
+@Preview(name = "00 wallpaper chat screen remove", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_WallpaperChatScreenRemove() = PreviewHost(WallpaperStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    WallpaperSample(chatScreen = SampleScreen)
+    ConfirmDialog("Remove the ${SampleScreen.name}?", "", "Remove", {}, {})
+}
+
+// A chat's own picture taken away with a chat screen wallpaper set: the chat goes to that picture, and the action says so.
+@Preview(name = "00 chat wall editor chat screen", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_ChatWallEditorChatScreen() = PreviewHost(ChatWallsStack) {
+    val host = LocalPageHost.current
+    remember {
+        host.snapshot.updateWallpaperHomeOnly(host.prefs, true)
+        host.prefs.chatScreenWallpaper = ChatWallpaperLibrary.serialize(listOf(SampleScreen))
+    }
+    ChatWallsSample()
+    EditorWindow(SampleChats[0])
+}
+
 // ── Chat wallpapers states no shot shows ──
 
 // The wallpaper off: the note above the list.
@@ -450,6 +552,16 @@ fun Shot00_ChatWallEditorLargeFont() = PreviewHost(ChatWallsStack) { ChatWallsSa
 @Composable
 fun Shot00_ChatWallEditorLongName() = PreviewHost(ChatWallsStack) { ChatWallsSample(); EditorWindow(ManyChats[5]) }
 
+// With Only enable for homescreen on, taking a chat's picture away sends it to WhatsApp's wallpaper, and the action says so.
+@Preview(name = "00 chat wall editor home only", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_ChatWallEditorHomeOnly() = PreviewHost(ChatWallsStack) {
+    val host = LocalPageHost.current
+    remember { host.snapshot.updateWallpaperHomeOnly(host.prefs, true) }
+    ChatWallsSample()
+    EditorWindow(SampleChats[0])
+}
+
 @Preview(name = "00 chat wall remove", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_ChatWallRemove() = PreviewHost(ChatWallsStack) {
@@ -460,11 +572,20 @@ fun Shot00_ChatWallRemove() = PreviewHost(ChatWallsStack) {
 // ── Wallpaper helpers ──
 
 @Composable
-private fun WallpaperSample(chatCount: Int = 2) {
+private fun WallpaperSample(chatCount: Int = 2, chatScreen: ChatWallpaperLibrary.Entry? = null, savingChatScreen: Boolean = false) {
     val host = LocalPageHost.current
     // The route's toggle also turns glass off; the content alone only has to flip the state the page dims from.
-    WallpaperContent(chatCount, onToggle = { host.snapshot.updateWallpaperEnabled(host.prefs, it) }, onChoose = {})
+    WallpaperContent(
+        chatCount,
+        onToggle = { host.snapshot.updateWallpaperEnabled(host.prefs, it) },
+        onChoose = {},
+        chatScreen = chatScreen,
+        savingChatScreen = savingChatScreen,
+    )
 }
+
+// Its picture comes from the fixture through the preview seam, as the chats' rows do.
+private val SampleScreen = ChatWallpaperLibrary.Entry(ChatWallpaperLibrary.CHAT_SCREEN_JID, ChatWallpaperLibrary.CHAT_SCREEN_NAME, "3-c.jpg", 3, 35, 0)
 
 private val SampleChats = listOf(
     ChatWallpaperLibrary.Entry("120363025000000001@g.us", "Family", "1-a.jpg", 1, 35, 0),

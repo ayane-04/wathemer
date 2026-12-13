@@ -194,9 +194,10 @@ internal val frostListenerTag = tagKey("wathemer-frost-listener")
 
 /** [frostOnLayout] with an explicit tint and radius; see the reply-quote call site. */
 internal fun frostOnLayoutWith(v: View, tint: Int, radius: Float?, ignorePadding: Boolean = false) {
+    val sampled = onBareTab(v)
     val apply = Runnable {
         runCatching {
-            frost(v, tintOverride = tint, radiusOverride = radius, ignorePadding = ignorePadding)
+            frost(v, tintOverride = tint, radiusOverride = radius, ignorePadding = ignorePadding, sampled = sampled)
         }
     }
     apply.run()
@@ -336,7 +337,8 @@ internal fun behindOrLiquidFrost(v: View, radiusDp: Float? = null, tintAlpha: In
 
 /** [frostOnLayout] for square views (the Calls disc, the tile pills); the aspect gate would drop them, a disc is the point here. */
 internal fun frostCircleOnLayout(v: View) {
-    val apply = Runnable { runCatching { frost(v, allowSquare = true, ignorePadding = true) } }
+    val sampled = onBareTab(v)
+    val apply = Runnable { runCatching { frost(v, allowSquare = true, ignorePadding = true, sampled = sampled) } }
     apply.run()
     if (v.getTag(frostListenerTag) == null) {
         v.setTag(frostListenerTag, true)
@@ -569,11 +571,12 @@ internal fun sheetBackFrost(toolbar: ViewGroup, navId: Int) {
 
 /** The chip treatment, kept on layout. */
 internal fun frostOnLayout(v: View, forceLabel: String? = null) {
-    runCatching { frost(v, forceLabel = forceLabel) }
+    val sampled = onBareTab(v)
+    runCatching { frost(v, forceLabel = forceLabel, sampled = sampled) }
     if (v.getTag(frostListenerTag) == null) {
         v.setTag(frostListenerTag, true)
         v.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            runCatching { frost(view, forceLabel = forceLabel) }
+            runCatching { frost(view, forceLabel = forceLabel, sampled = sampled) }
         }
     }
 }

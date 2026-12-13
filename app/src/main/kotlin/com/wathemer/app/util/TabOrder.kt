@@ -1,4 +1,4 @@
-// The home tabs' order: the places a user arranges, the two presets, and the sort the hook applies to WhatsApp's list.
+// The home tabs' order: the places a user arranges, the two presets, the sort the hook applies to WhatsApp's list, and what the You tab row forces.
 package com.wathemer.app.util
 
 /** Stored as tab keys joined by commas; blank follows New Glass Style, and [WHATSAPP_OWN] leaves WhatsApp's order alone. */
@@ -8,7 +8,7 @@ object TabOrder {
     enum class Tab(val key: String, val title: String, val ids: IntArray) {
         CHATS("chats", "Chats", intArrayOf(200)),
         UPDATES("updates", "Updates", intArrayOf(300)),
-        COMMUNITIES("communities", "Communities", intArrayOf(600, 1000, 1300, 1400)),
+        COMMUNITIES("communities", "Communities", intArrayOf(600, 1300, 1400, 1500)),
         CALLS("calls", "Calls", intArrayOf(400, 800)),
         YOU("you", "You", intArrayOf(900)),
     }
@@ -23,8 +23,22 @@ object TabOrder {
     /** The WhatsApp preset: nothing is reordered, so Business keeps its own order too. */
     const val WHATSAPP_OWN = "whatsapp"
 
+    /** The You tab row: Default leaves the tab to New Glass Style, Show puts it in the bar, Hide takes it out. */
+    const val YOU_DEFAULT = 0
+    const val YOU_SHOW = 1
+    const val YOU_HIDE = 2
+
+    /** WhatsApp's setting for its own You tab: six and seven put it last in the bottom bar, other values elsewhere or nowhere. */
+    const val YOU_TAB_SETTING = 18564
+
+    private const val NO_TAB = 0
+    private const val BOTTOM_TAB = 6
+
+    /** The bottom tab without the toolbar's camera, kept when the server already sends it. */
+    private const val BOTTOM_TAB_NO_CAMERA = 7
+
     /** WhatsApp's own sort keys for its tabs, in the consumer app and in Business. */
-    val CONSUMER_SORT: Map<Int, Int> = mapOf(200 to 1, 300 to 2, 600 to 3, 1000 to 3, 1300 to 3, 1400 to 3, 400 to 4, 800 to 4, 900 to 5)
+    val CONSUMER_SORT: Map<Int, Int> = mapOf(200 to 1, 300 to 2, 600 to 3, 1300 to 3, 1400 to 3, 1500 to 3, 400 to 4, 800 to 4, 900 to 5)
 
     val BUSINESS_SORT: Map<Int, Int> = mapOf(200 to 1, 400 to 2, 300 to 3, 700 to 4, 800 to 4, 900 to 5)
 
@@ -39,12 +53,28 @@ object TabOrder {
         return if (tabs.size == Tab.entries.size && tabs.toSet().size == tabs.size) tabs else null
     }
 
+    /** New Glass Style as the hooks read it: it counts only while the glass is on. */
+    fun newStyle(glass: Boolean, iosStyle: Boolean): Boolean = glass && iosStyle
+
     /** The order the bar takes, or null for WhatsApp's own. */
     fun effective(value: String?, newStyle: Boolean): List<Tab>? =
         decode(value) ?: if (newStyle && value != WHATSAPP_OWN) IOS else null
 
     /** The order the settings page lists. */
     fun shown(value: String?, newStyle: Boolean): List<Tab> = effective(value, newStyle) ?: WHATSAPP
+
+    /** Whether the You tab row changes the setting at all; Default leaves it to WhatsApp outside New Glass Style. */
+    fun youTabActs(choice: Int, newStyle: Boolean): Boolean = choice == YOU_SHOW || choice == YOU_HIDE || newStyle
+
+    /** What [YOU_TAB_SETTING] should read as when the server sent [server], or null to keep the server's value. */
+    fun youTabValue(choice: Int, newStyle: Boolean, server: Int): Int? = when {
+        !youTabActs(choice, newStyle) -> null
+        choice == YOU_HIDE -> if (server == NO_TAB) null else NO_TAB
+        else -> if (server == BOTTOM_TAB || server == BOTTOM_TAB_NO_CAMERA) null else BOTTOM_TAB
+    }
+
+    /** The page of [tab] among [shown], the ids the bar holds in page order; -1 when the bar holds none of its ids. */
+    fun pageOf(shown: List<Int>, tab: Tab): Int = shown.indexOfFirst { it in tab.ids }
 
     /** Each id's place in [order]. */
     fun rank(order: List<Tab>): Map<Int, Int> {

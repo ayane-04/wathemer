@@ -91,11 +91,13 @@ internal object NewChatScreen {
         if (listClass == null) HookLog.skip("$NAME/headers", "the picker's list class is not in this build")
         if (rows && containerClass == null) HookLog.skip("$NAME/rows", "no header container class in this build")
         if ((title || rows) && listClass != null) hookHeaders()
+        // Without glass no picker pane arms the window, so a driver of its own does.
+        if (!ScreenOpts.glass) runCatching { ScreensPlainNewChat.install(app) }.onFailure { HookLog.fail("$NAME/plain", it) }
     }
 
     private fun load(app: Application, name: String): Class<*>? = runCatching { app.classLoader.loadClass(name) }.getOrNull()
 
-    private fun isNewChat(act: Activity): Boolean =
+    internal fun isNewChat(act: Activity): Boolean =
         act.javaClass.name == PICKER_ACTIVITY && act.intent?.getBooleanExtra(EXTRA_NEW_CHAT, false) == true
 
     // ── Headers ──
@@ -159,7 +161,7 @@ internal object NewChatScreen {
         val source = firstText(row, 0) ?: return
         if (source.text.isNullOrBlank()) return
         // The first row's container hosts the strip: WhatsApp hides and shows these containers as one set.
-        val strip = list.getTag(stripKey) as? PickerRowsStrip ?: PickerRowsStrip(container.context, chips).also { s ->
+        val strip = list.getTag(stripKey) as? PickerRowsStrip ?: PickerRowsStrip(container.context, chips, !ScreenOpts.glass).also { s ->
             container.addView(s, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             container.setTag(stripHostKey, s)
             list.setTag(stripKey, s)
@@ -299,7 +301,7 @@ internal object NewChatScreen {
     }
 
     // ── The picker window ──
-    /** Called from the picker's glass setup on every attach: builds the window's state once, keeps its layout driver armed. */
+    /** Called on every attach of the picker, from its glass setup or the driver without glass: builds the window's state once, keeps its layout driver armed. */
     internal fun arm(root: ViewGroup, host: FrameLayout, list: ListView, listHost: ViewGroup?) {
         if (!active) return
         var st = list.getTag(stateKey) as? NewChatState
@@ -461,7 +463,7 @@ internal object NewChatScreen {
                 }
                 return
             }
-            rail = PickerLetterRail(host.context, st.list)
+            rail = PickerLetterRail(host.context, st.list, !ScreenOpts.glass)
             rail.visibility = View.GONE
             host.addView(
                 rail,
@@ -714,7 +716,9 @@ internal class NewChatState(
         private const val MAX_SECTIONS = 16
         private const val MAX_BOXES = 24
         private const val MIN_BOX_PX = 4f
-        private const val TITLE_PAD_X_DP = 10f
-        private const val TITLE_PAD_Y_DP = 5f
+
+        /** How far a section title's capsule reaches past its words, with glass and without. */
+        const val TITLE_PAD_X_DP = 10f
+        const val TITLE_PAD_Y_DP = 5f
     }
 }

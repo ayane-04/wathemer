@@ -14,11 +14,14 @@ import com.wathemer.app.hooks.dispatch.ForegroundKillDispatcher
 import com.wathemer.app.hooks.dispatch.TextColorDispatcher
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 
 private const val TAG = "WaThemer.QuoteLabel"
+
+private const val FILL = "fills/link_preview_background"
 
 object QuoteAndLabelColors {
 
@@ -59,7 +62,7 @@ object QuoteAndLabelColors {
 
         // ─── Quote bg color (replace link_preview_background drawables) ───
         if (quoteBg != 0) {
-            installLinkPreviewReplacement(pkg, res, quoteBg, classLoader)
+            installLinkPreviewReplacement(pkg, res, quoteBg, GradientFills.read(xprefs, Prefs.QUOTE_BG_COLOR), classLoader)
         }
 
         if (quoteText != 0) {
@@ -104,6 +107,7 @@ object QuoteAndLabelColors {
         pkg: String,
         res: android.content.res.Resources,
         quoteBg: Int,
+        grad: FillGradient?,
         classLoader: ClassLoader,
     ) {
         val targetIds = listOf(
@@ -135,7 +139,14 @@ object QuoteAndLabelColors {
                         if (a is Int && idSet.contains(a)) { matched = true; break }
                     }
                     if (!matched) return
-                    val radii = extractCornerRadii(p.result as? Drawable, fallbackRadius)
+                    val stock = p.result as? Drawable
+                    val radii = extractCornerRadii(stock, fallbackRadius)
+                    if (grad != null) {
+                        // The stock's changing configurations too, so a cached container still drops it on a day-night switch.
+                        p.result = GradientFill.radii(grad, radii).also { it.changingConfigurations = stock?.changingConfigurations ?: 0 }
+                        HookLog.hit(FILL)
+                        return
+                    }
                     p.result = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadii = radii
@@ -143,6 +154,7 @@ object QuoteAndLabelColors {
                     }
                 }
             })
+            if (grad != null) HookLog.arm(FILL, grad.toString())
         }.onFailure {
             XposedBridge.log("$TAG: link_preview loadDrawable hook FAILED: ${it.stackTraceToString()}")
         }

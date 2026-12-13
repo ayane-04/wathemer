@@ -65,7 +65,7 @@ internal object ChatsHeaderScreen {
         } catch (t: Throwable) {
             failBar(t)
         }
-        for (page in chatsPages.values.toList()) {
+        for (page in chatsPages.values.toMutableList()) {
             val host = page.host.get() ?: continue
             val st = stateOf(host)
             try {

@@ -9,6 +9,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
@@ -29,6 +30,7 @@ import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.waId
+import com.wathemer.app.util.SkinToneRules
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -516,6 +518,60 @@ private fun countDescendantsWithId(v: View, id: Int, depth: Int): Int {
         n += countDescendantsWithId(v.getChildAt(i) ?: continue, id, depth + 1)
     }
     return n
+}
+
+/** The skin tone menu's fill is on the panel its popup puts above the id, so the frost goes on that panel. */
+internal fun frostSkinToneMenu(v: View, radiusDp: Float) {
+    val panel = skinTonePanel(v)
+    if (panel == null) {
+        logOnce("skin tone menu: no popup panel above it, left as WhatsApp draws it")
+        return
+    }
+    holdSkinTonePadding(panel)
+    behindOrLiquidFrost(panel, radiusDp)
+    HookLog.hit("glass/skinToneMenu")
+}
+
+/** The view that paints the skin tone menu's panel, found by [SkinToneRules]; null when its popup has none there. */
+private fun skinTonePanel(v: View): View? {
+    val up = ArrayList<View>(SkinToneRules.HOPS)
+    var p = v.parent as? View
+    while (p != null && up.size < SkinToneRules.HOPS) {
+        up.add(p)
+        p = p.parent as? View
+    }
+    val at = SkinToneRules.panelAt(up.map { it.javaClass.name })
+    return if (at >= 0) up[at] else null
+}
+
+/** Set before the first measure: a later resolve would read the frost's lack of padding, and a fill the wallpaper emptied never padded the panel. */
+private fun holdSkinTonePadding(panel: View) {
+    val own = intArrayOf(panel.paddingLeft, panel.paddingTop, panel.paddingRight, panel.paddingBottom)
+    val bg = panel.background
+    // The wallpaper's clearer swaps a fill in the Background colour for a transparent one before it can pad the panel.
+    val emptied = bg is ColorDrawable && bg.alpha == 0
+    val held = SkinToneRules.heldPadding(own, emptied, if (emptied) skinToneFillPadding(panel) else null)
+    if (held == null) {
+        if (emptied) logOnce("skin tone menu: its fill was emptied and WhatsApp's padding could not be read, so the glass hugs the tones")
+        return
+    }
+    panel.setPadding(held[0], held[1], held[2], held[3])
+    if (emptied) HookLog.hit("glass/skinTonePadding")
+}
+
+/** WhatsApp's id for the menu's shape, looked up once; 0 when this WhatsApp has none by that name. */
+private var skinToneFillId = -1
+
+/** The padding WhatsApp's shape gives the menu's panel, as left, top, right, bottom; null when it cannot be read. */
+private fun skinToneFillPadding(panel: View): IntArray? {
+    if (skinToneFillId == -1) {
+        skinToneFillId = runCatching { panel.resources.getIdentifier(SkinToneRules.FILL, "drawable", panel.context.packageName) }
+            .getOrNull() ?: return null
+    }
+    if (skinToneFillId == 0) return null
+    val fill = runCatching { panel.context.getDrawable(skinToneFillId) }.getOrNull() ?: return null
+    val r = Rect()
+    return if (fill.getPadding(r)) intArrayOf(r.left, r.top, r.right, r.bottom) else null
 }
 
 /** A live pane like the nav pill's: over the Activity's content when the sheet has a window of its own, the wallpaper otherwise. */

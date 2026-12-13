@@ -1,9 +1,13 @@
 package com.wathemer.app.settings.preview
 
 import android.graphics.BitmapFactory
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -40,7 +45,9 @@ import com.wathemer.app.R
 import com.wathemer.app.settings.components.BitmapIcon
 import com.wathemer.app.settings.components.Palette
 import com.wathemer.app.settings.prefs.BubbleStyles
+import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.TickStyles
+import com.wathemer.app.util.FillGradient
 
 // ── Bubble primitives with real text ────────────────────────
 
@@ -50,16 +57,33 @@ private fun Modifier.bubbleBg(
     bg: Color,
     rounded: RoundedCornerShape,
     tintable: Boolean = true,
+    gradient: FillGradient? = null,
 ): Modifier =
     if (shape != null) {
         drawBehind {
             shape.setBounds(0, 0, size.width.toInt(), size.height.toInt())
-            shape.colorFilter =
-                if (tintable) PorterDuffColorFilter(bg.toArgb(), PorterDuff.Mode.SRC_IN) else null
-            drawIntoCanvas { c -> shape.draw(c.nativeCanvas) }
+            drawIntoCanvas { c ->
+                val canvas = c.nativeCanvas
+                if (gradient != null && tintable) {
+                    // A shader on the nine-patch's own paint is dropped, so the gradient goes over its alpha in a layer.
+                    val layer = canvas.saveLayer(0f, 0f, size.width, size.height, null)
+                    shape.colorFilter = null
+                    shape.draw(canvas)
+                    val axis = FillGradient.axis(gradient.dir, size.width, size.height)
+                    val paint = Paint().apply {
+                        shader = LinearGradient(axis[0], axis[1], axis[2], axis[3], gradient.from, gradient.to, Shader.TileMode.CLAMP)
+                        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                    }
+                    canvas.drawRect(0f, 0f, size.width, size.height, paint)
+                    canvas.restoreToCount(layer)
+                } else {
+                    shape.colorFilter = if (tintable) PorterDuffColorFilter(bg.toArgb(), PorterDuff.Mode.SRC_IN) else null
+                    shape.draw(canvas)
+                }
+            }
         }
     } else {
-        background(bg, rounded)
+        fillBackground(gradient, bg, rounded)
     }
 
 /** Must mirror BubbleShapes.isColourArtwork exactly; if the thresholds drift the grid stops predicting WhatsApp. */
@@ -137,13 +161,15 @@ private fun rememberBubbleShape(style: Int, dir: String): Drawable? {
 
 /** Single-bubble preview for the Bubble shape screen: just the edited side, tinted shape, auto-contrast text. */
 @Composable
-fun SingleBubblePreview(isOutgoing: Boolean, style: Int, tint: Color, modifier: Modifier = Modifier) {
+fun SingleBubblePreview(isOutgoing: Boolean, style: Int, tint: Color, modifier: Modifier = Modifier, gradient: FillGradient? = null) {
     val dir = if (isOutgoing) "outgoing" else "incoming"
     val shape = rememberBubbleShape(style, dir)
     // Colour artwork is drawn untinted, so the preview matches what WhatsApp will render.
     val tintable = !rememberIsColourArt(style, dir)
     // onColorFor ignores alpha, so composite over the real backdrop here; do not fix onColorFor, chatPalette's accent sits elsewhere.
-    val onTint = onColorFor(tint.compositeOver(Palette.Bg).toArgb())
+    // A gradient's text colour is picked from its middle.
+    val ground = if (gradient == null) tint else lerp(Color(gradient.from), Color(gradient.to), 0.5f)
+    val onTint = onColorFor(ground.compositeOver(Palette.Bg).toArgb())
     val dateColor = onTint.copy(alpha = 0.6f)
     Box(modifier = modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
         Row(
@@ -151,20 +177,29 @@ fun SingleBubblePreview(isOutgoing: Boolean, style: Int, tint: Color, modifier: 
             horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start,
         ) {
             if (isOutgoing) {
-                OutgoingBubble(tint, onTint, dateColor, "Sounds good!", "10:14", shape = shape, tintable = tintable)
+                OutgoingBubble(tint, onTint, dateColor, "Sounds good!", "10:14", shape = shape, tintable = tintable, gradient = gradient)
             } else {
-                IncomingBubble(tint, onTint, dateColor, "Hey, are you home?", "10:14", shape = shape, tintable = tintable)
+                IncomingBubble(tint, onTint, dateColor, "Hey, are you home?", "10:14", shape = shape, tintable = tintable, gradient = gradient)
             }
         }
     }
 }
 
 @Composable
-private fun IncomingBubble(bg: Color, textColor: Color, dateColor: Color, text: String, time: String, shape: Drawable? = null, tintable: Boolean = true) {
+private fun IncomingBubble(
+    bg: Color,
+    textColor: Color,
+    dateColor: Color,
+    text: String,
+    time: String,
+    shape: Drawable? = null,
+    tintable: Boolean = true,
+    gradient: FillGradient? = null,
+) {
     Box(
         modifier = Modifier
             .widthIn(min = 60.dp, max = 240.dp)
-            .bubbleBg(shape, bg, RoundedCornerShape(topStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp, bottomStart = 10.dp), tintable)
+            .bubbleBg(shape, bg, RoundedCornerShape(topStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp, bottomStart = 10.dp), tintable, gradient)
             .padding(bubbleContentPadding(shape, tailStart = true)),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -175,11 +210,20 @@ private fun IncomingBubble(bg: Color, textColor: Color, dateColor: Color, text: 
 }
 
 @Composable
-private fun OutgoingBubble(bg: Color, textColor: Color, dateColor: Color, text: String, time: String, shape: Drawable? = null, tintable: Boolean = true) {
+private fun OutgoingBubble(
+    bg: Color,
+    textColor: Color,
+    dateColor: Color,
+    text: String,
+    time: String,
+    shape: Drawable? = null,
+    tintable: Boolean = true,
+    gradient: FillGradient? = null,
+) {
     Box(
         modifier = Modifier
             .widthIn(min = 60.dp, max = 240.dp)
-            .bubbleBg(shape, bg, RoundedCornerShape(topStart = 10.dp, topEnd = 3.dp, bottomEnd = 10.dp, bottomStart = 10.dp), tintable)
+            .bubbleBg(shape, bg, RoundedCornerShape(topStart = 10.dp, topEnd = 3.dp, bottomEnd = 10.dp, bottomStart = 10.dp), tintable, gradient)
             .padding(bubbleContentPadding(shape, tailStart = false)),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -243,7 +287,7 @@ internal fun ThinRule(color: Color) {
 
 /** Picker-grid thumb: real nine-patch under the hook's tint rule; cheap, the grid shows NAMES.size cells one side at a time. */
 @Composable
-fun BubbleThumb(style: Int, isOutgoing: Boolean, tint: Color, modifier: Modifier = Modifier) {
+fun BubbleThumb(style: Int, isOutgoing: Boolean, tint: Color, modifier: Modifier = Modifier, gradient: FillGradient? = null) {
     val dir = if (isOutgoing) "outgoing" else "incoming"
     val shape = rememberBubbleShape(style, dir) ?: return
     val tintable = !rememberIsColourArt(style, dir)
@@ -252,7 +296,7 @@ fun BubbleThumb(style: Int, isOutgoing: Boolean, tint: Color, modifier: Modifier
             .widthIn(min = 52.dp, max = 96.dp)
             .fillMaxWidth()
             .height(46.dp)
-            .bubbleBg(shape, tint, RoundedCornerShape(8.dp), tintable),
+            .bubbleBg(shape, tint, RoundedCornerShape(8.dp), tintable, gradient),
     )
 }
 
@@ -305,7 +349,8 @@ fun TickThumb(style: Int, modifier: Modifier = Modifier) {
 fun TickStylePreview(style: Int, modifier: Modifier = Modifier) {
     val snap = LocalThemeSnapshot.current.value
     val tint = Color(snap.bubbleRightBg.let { if (it != 0) it else snap.primary })
-    val onTint = onColorFor(tint.compositeOver(Palette.Bg).toArgb())
+    val gradient = snap.fillOf(Prefs.BUBBLE_RIGHT_BG, snap.bubbleRightBg)
+    val onTint = onColorFor((if (gradient == null) tint else lerp(Color(gradient.from), Color(gradient.to), 0.5f)).compositeOver(Palette.Bg).toArgb())
     val dateColor = onTint.copy(alpha = 0.6f)
     val seen = if (snap.tickSeenColor != 0) Color(snap.tickSeenColor) else Color(0xFF53BDEB)
     val unseen = if (snap.tickUnseenColor != 0) Color(snap.tickUnseenColor) else dateColor
@@ -314,19 +359,19 @@ fun TickStylePreview(style: Int, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.End,
     ) {
-        TickBubble(tint, onTint, dateColor, "Sent", style, TickStyles.State.SENT, unseen)
-        TickBubble(tint, onTint, dateColor, "Delivered", style, TickStyles.State.DELIVERED, unseen)
-        TickBubble(tint, onTint, dateColor, "Read", style, TickStyles.State.READ, seen)
+        TickBubble(tint, onTint, dateColor, "Sent", style, TickStyles.State.SENT, unseen, gradient)
+        TickBubble(tint, onTint, dateColor, "Delivered", style, TickStyles.State.DELIVERED, unseen, gradient)
+        TickBubble(tint, onTint, dateColor, "Read", style, TickStyles.State.READ, seen, gradient)
     }
 }
 
 @Composable
-private fun TickBubble(bg: Color, textColor: Color, dateColor: Color, text: String, style: Int, state: TickStyles.State, stockTint: Color) {
+private fun TickBubble(bg: Color, textColor: Color, dateColor: Color, text: String, style: Int, state: TickStyles.State, stockTint: Color, gradient: FillGradient?) {
     val art = rememberTickArt(style, state)
     Row(
         modifier = Modifier
             .widthIn(min = 60.dp)
-            .background(bg, RoundedCornerShape(topStart = 10.dp, topEnd = 3.dp, bottomEnd = 10.dp, bottomStart = 10.dp))
+            .fillBackground(gradient, bg, RoundedCornerShape(topStart = 10.dp, topEnd = 3.dp, bottomEnd = 10.dp, bottomStart = 10.dp))
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.Bottom,
     ) {

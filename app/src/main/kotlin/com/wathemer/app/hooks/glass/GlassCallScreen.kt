@@ -311,6 +311,7 @@ internal val callActionsTag = tagKey("wathemer-call-actions")
 /** Frost the Calls tab's action discs, matched by shape since they carry no ids; scoped to this one row. */
 internal fun frostCallActions(row: ViewGroup) {
     val min = row.dp(40f)
+    val sampled = onBareTab(row)
     fun walk(v: View) {
         if (v is ViewGroup) {
             for (i in 0 until v.childCount) walk(v.getChildAt(i) ?: continue)
@@ -320,7 +321,7 @@ internal fun frostCallActions(row: ViewGroup) {
         if (v.width < min || v.height < min) return
         if (abs(v.width - v.height) > v.width * 0.15f) return   // square only
         // ignorePadding: the ripple fills the whole disc, and an inset frost reads as a dot inside a hole.
-        runCatching { frost(v, tintOverride = CallsScreen.discTint(v), allowSquare = true, ignorePadding = true) }
+        runCatching { frost(v, tintOverride = CallsScreen.discTint(v), allowSquare = true, ignorePadding = true, sampled = sampled) }
     }
     walk(row)
 }

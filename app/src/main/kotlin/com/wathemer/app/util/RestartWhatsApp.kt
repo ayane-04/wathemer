@@ -3,8 +3,12 @@ package com.wathemer.app.util
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 
 /** Kills every installed host and relaunches the first; needs KILL_BACKGROUND_PROCESSES. Keep the launcher intent vanilla or WA gets locked to portrait. */
@@ -16,6 +20,7 @@ object RestartWhatsApp {
         SUCCESS,
         NOT_INSTALLED,
         LAUNCH_FAILED,
+        NOT_RESTARTED,
     }
 
     /** Installed hosts, in HostPackages order; an absent one has no launch intent. */
@@ -45,10 +50,19 @@ object RestartWhatsApp {
 
         Thread({
             // Root force-stop, silent without su; blocks until su returns, so the process is gone below here.
-            for (pkg in hosts) tryRootForceStop(pkg)
+            val stopped = hosts.map { tryRootForceStop(it) }
+            // Read after su, so its stop shows too; a host the user force stopped by hand is down as well.
+            val hostStopped = isStopped(app, hosts.first())
+            val main = Handler(Looper.getMainLooper())
+            if (!RestartRules.restarted(Build.VERSION.SDK_INT, stopped, hostStopped)) {
+                // A relaunch now would only bring the old process forward.
+                Log.w(TAG, "nothing stopped ${hosts.first()}; not relaunching")
+                main.post { onResult(Result.NOT_RESTARTED) }
+                return@Thread
+            }
 
             // Small delay to let the kill propagate before we relaunch.
-            Handler(Looper.getMainLooper()).postDelayed({
+            main.postDelayed({
                 try {
                     // Vanilla launcher intent; NewTask is required, nothing else gets added.
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -62,6 +76,19 @@ object RestartWhatsApp {
         }, "wathemer-restart").start()
     }
 
+    /** Opens the first installed host's App info page, where the user can tap Force stop; false when nothing opens it. */
+    fun openAppInfo(context: Context): Boolean {
+        val pkg = installedHosts(context).firstOrNull() ?: return false
+        return try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+            context.applicationContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "App info of $pkg did not open", t)
+            false
+        }
+    }
+
     private fun tryKillBackgroundProcesses(context: Context, pkg: String) {
         try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -72,15 +99,27 @@ object RestartWhatsApp {
         }
     }
 
-    /** Blocking. Call it off the main thread. See the note on [restart]. */
-    private fun tryRootForceStop(pkg: String) {
+    /** Blocking. Call it off the main thread. See the note on [restart]. True only when su ran it and it exited 0. */
+    private fun tryRootForceStop(pkg: String): Boolean {
         try {
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $pkg"))
             val exit = proc.waitFor()
-            if (exit == 0) Log.i(TAG, "su force-stop $pkg succeeded")
-            else Log.i(TAG, "su force-stop $pkg exited $exit (non-rooted or denied, fine)")
+            if (exit == 0) {
+                Log.i(TAG, "su force-stop $pkg succeeded")
+                return true
+            }
+            Log.i(TAG, "su force-stop $pkg exited $exit (not rooted or denied)")
         } catch (t: Throwable) {
-            Log.i(TAG, "su not available: ${t.message} (fine, non-rooted)")
+            Log.i(TAG, "su not available: ${t.message} (not rooted)")
         }
+        return false
+    }
+
+    /** Whether the package is in the stopped state, which a force stop leaves and a launch clears; false when it cannot be read. */
+    private fun isStopped(context: Context, pkg: String): Boolean = try {
+        (context.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_STOPPED) != 0
+    } catch (t: Throwable) {
+        Log.w(TAG, "stopped state of $pkg unreadable: $t")
+        false
     }
 }

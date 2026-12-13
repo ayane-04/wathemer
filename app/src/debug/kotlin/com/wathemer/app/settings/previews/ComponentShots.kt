@@ -20,6 +20,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.sp
 import com.wathemer.app.R
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.pages.GLASS_COLOURS_NOTE
 import com.wathemer.app.settings.prefs.BubbleStyles
 import com.wathemer.app.settings.preview.BubbleThumb
 import com.wathemer.app.settings.preview.LocalPreviewWallpaper
@@ -52,6 +53,7 @@ import com.wathemer.app.settings.tonal.radioRow
 import com.wathemer.app.settings.tonal.sliderRow
 import com.wathemer.app.settings.tonal.switchRow
 import com.wathemer.app.settings.tonal.themeRow
+import com.wathemer.app.util.FillGradient
 import kotlin.math.roundToInt
 
 internal const val SHEET_DEVICE = "spec:width=412dp,height=915dp,dpi=320"
@@ -106,8 +108,8 @@ internal const val IOS_NOTE =
     "In this mode Backdrop blur sets the most blur the glass gets and Corner radius sets the corners. " +
         "The other sliders only change the blur behind the headers, the menus and the photo viewer."
 
-internal fun GroupScope.colourSample(setting: Setting, argb: Int, global: Boolean?) {
-    tile(setting, setting) { ColourRow(setting, argb, global, {}, {}) }
+internal fun GroupScope.colourSample(setting: Setting, argb: Int, global: Boolean?, gradient: FillGradient? = null) {
+    tile(setting, setting) { ColourRow(setting, argb, global, {}, {}, gradient) }
 }
 
 /** An empty card of a page's size, so the rows below it sit where the mockup's do. */
@@ -132,7 +134,7 @@ private fun GlassSample() {
             pageRow(Screen.GlassEffects, compact = true, glyph = false)
             pageRow(Screen.GlassAdvanced, state = { "3" }, compact = true, glyph = false)
         }
-        note("last") { NoteRow("Your colours don't apply to glass surfaces.") }
+        note("last") { NoteRow(GLASS_COLOURS_NOTE) }
     }
 }
 

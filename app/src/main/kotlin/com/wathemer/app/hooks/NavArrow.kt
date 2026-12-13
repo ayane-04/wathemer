@@ -31,7 +31,7 @@ object NavArrow {
     /** What each stock arrow looks like, drawn on first use in a toolbar's own theme and kept only once every one has drawn. */
     @Volatile private var shapes: List<ByteArray>? = null
 
-    /** Whether the header's own drawing is caught too; when it is not, its two screens keep the stock arrow throughout. */
+    /** Whether the header's own drawing is caught too; when it is not, the toolbar hook leaves its two screens to icon coverage. */
     @Volatile private var headerHooked = false
 
     fun install(app: Application, glyph: Drawable?) {
@@ -67,7 +67,7 @@ object NavArrow {
     private fun hookHeader(app: Application): Boolean {
         val helper = Deobfuscator.loadUniqueMethod(app, app.classLoader, HEADER_KEY, ::findHeaderHelper)
         Deobfuscator.saveCache()
-        if (helper == null) { HookLog.skip(HEADER_HOOK, "the recolour helper is unresolved; contact info and the Settings tab keep WhatsApp's arrow"); return false }
+        if (helper == null) { HookLog.skip(HEADER_HOOK, "the header's recolour helper is unresolved; icon coverage still gives these screens the pack's arrow"); return false }
         XposedBridge.hookMethod(helper, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 runCatching {

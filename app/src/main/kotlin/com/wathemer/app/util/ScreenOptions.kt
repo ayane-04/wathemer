@@ -67,7 +67,10 @@ object ScreenOptions {
     // ── Settings and info ──
     val SETTINGS_LIST = Option("screens_settings_list", "Settings list", Page.SettingsInfo, c("one", "One card"), c("grouped", "Grouped cards"))
     val SETTINGS_ICONS = Option("screens_settings_icons", "Settings icons", Page.SettingsInfo, c("whatsapp", "Default"), c("rounded", "Rounded squares"))
-    val INFO_HEADER = Option("screens_info_header", "Contact/Group info header", Page.SettingsInfo, c("circle", "Photo circle"), c("backdrop", "Photo backdrop"))
+    val INFO_HEADER = Option(
+        "screens_info_header", "Contact/Group info header", Page.SettingsInfo,
+        c("circle", "Photo circle"), c("backdrop", "Photo backdrop"), c("full", "Full photo"),
+    )
     val INFO_BUTTONS = Option("screens_info_buttons", "Contact/Group info buttons", Page.SettingsInfo, c("round", "Round"), c("tiles", "Tiles"))
     val PAGE_TITLES = Option("screens_page_titles", "Page titles", Page.SettingsInfo, c("bar", "Bar"), c("large", "Large title"))
     val MEDIA_TILES = Option("screens_media_tiles", "Contact/Group media tiles", Page.SettingsInfo, c("square", "Square"), c("rounded", "Rounded"))
@@ -107,11 +110,74 @@ object ScreenOptions {
         (CHATS_STATUS to "stack") to listOf(TITLE to setOf("large")),
     )
 
+    /** Choices that only shape the cards behind the tab lists; with Cards behind lists off they grey out and do not apply. */
+    val NEEDS_CARDS: Set<Pair<Option, String>> = setOf(
+        LIST_STYLE to "tiles", CALLS_STYLE to "sections", COMMUNITIES_STYLE to "per", CHATS_STATUS_PLACE to "card",
+    )
+
+    /** Choices built for glass that work without it once their screen's plain caller exists; a line goes when its caller lands. */
+    private val NOT_YET_PLAIN: Set<Pair<Option, String>> = emptySet()
+
+    /** Choices that need Liquid Glass, by nature or until their plain caller exists; with glass off they grey out and do not apply. */
+    val NEEDS_GLASS: Set<Pair<Option, String>> = beyondFirst(
+        LIST_STYLE, TITLE, HEADER_BUTTONS, ARCHIVED, SEARCH_POSITION, CHATS_STATUS_PLACE, PICKER_TITLE,
+        CALLS_STYLE, CALLS_ACTIONS, CALLS_BUTTON, COMMUNITIES_STYLE, SETTINGS_LIST, CHAT_HEADER, CHAT_INPUT, CHAT_CORNERS,
+    ) + (CHATS_STATUS to "stack") + (INFO_HEADER to "full") + NOT_YET_PLAIN
+
+    /** Choices built on WhatsApp's older contact picker list, which the redesign's Settings row at New replaces. */
+    val NEEDS_OLD_PICKER: Set<Pair<Option, String>> = beyondFirst(PICKER_NEW_ROWS, PICKER_SECTIONS, PICKER_LETTERS)
+
+    /** Why a choice cannot act; [what] is how the log names it. */
+    enum class Need(val what: String) { GLASS("Liquid Glass"), CARDS("Cards behind lists"), OLD_PICKER("WhatsApp's older contact picker") }
+
+    /** The need [choice] lacks, or null when it acts; [cards] is the stored switch, which counts only with glass. */
+    fun unmet(option: Option, choice: String, glass: Boolean, cards: Boolean, settings: Redesign.Choice): Need? {
+        val pair = option to choice
+        return when {
+            // The picker first: it holds whether or not a plain caller exists.
+            pair in NEEDS_OLD_PICKER && Redesign.newPickers(settings, glass) -> Need.OLD_PICKER
+            !glass && (pair in NEEDS_GLASS || pair in NEEDS_CARDS) -> Need.GLASS
+            !cards && pair in NEEDS_CARDS -> Need.CARDS
+            else -> null
+        }
+    }
+
+    /** The choice the hooks act on: one that lacks a need gives way to its option's first choice that does not, else to the default. */
+    fun applied(option: Option, value: String, glass: Boolean, cards: Boolean, settings: Redesign.Choice): String {
+        if (unmet(option, value, glass, cards, settings) == null) return value
+        return option.choices.firstOrNull { unmet(option, it.id, glass, cards, settings) == null }?.id ?: option.default
+    }
+
+    /** The need (Liquid Glass or the older picker) that stops every choice past the first; the cards switch only greys cells. */
+    fun blocker(option: Option, glass: Boolean, cards: Boolean, settings: Redesign.Choice): Need? =
+        stoppedBy(option.choices.drop(1).map { unmet(option, it.id, glass, cards, settings) })
+
+    /** The one need every entry of [needs] names, unless it is the cards' or some entry names none or another. */
+    fun stoppedBy(needs: List<Need?>): Need? = needs.toSet().singleOrNull()?.takeIf { it != Need.CARDS }
+
+    /** Whether Liquid Glass alone keeps every option on [page] from acting, so the Customize Screens page greys the page's row. */
+    fun pageNeedsGlass(page: Page, glass: Boolean, cards: Boolean, settings: Redesign.Choice): Boolean =
+        onPage(page).all { blocker(it, glass, cards, settings) == Need.GLASS }
+
+    /** Whether the stored [value] changes the screen: a choice past the first that acts and is not Off's twin in the glass style in use. */
+    fun changed(option: Option, value: String?, glass: Boolean, cards: Boolean, settings: Redesign.Choice, iosStyle: Boolean): Boolean {
+        val chosen = valid(option, value)
+        val acts = applied(option, chosen, glass, cards, settings)
+        return chosen != option.default && acts != option.default && acts != offTwin(option, iosStyle)
+    }
+
+    /** Every choice of [options] but the first, which is WhatsApp's own look. */
+    private fun beyondFirst(vararg options: Option): Set<Pair<Option, String>> =
+        options.flatMap { o -> o.choices.drop(1).map { o to it.id } }.toSet()
+
     /** Options whose Off is each glass style's own look: the choice it equals in WaThemer's glass, then in New Glass Style; the page hides it. */
     val OFF_LOOK: Map<Option, Pair<String, String>> = mapOf(
         CHAT_HEADER to ("capsule" to "separate"),
         HEADER_BUTTONS to ("single" to "separate"),
     )
+
+    /** The choice that looks the same as Off in the glass style in use; the settings page leaves it out. */
+    fun offTwin(option: Option, iosStyle: Boolean): String? = OFF_LOOK[option]?.let { if (iosStyle) it.second else it.first }
 
     fun onPage(page: Page): List<Option> = ALL.filter { it.page == page }
 

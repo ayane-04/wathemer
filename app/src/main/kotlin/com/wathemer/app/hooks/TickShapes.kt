@@ -78,6 +78,7 @@ object TickShapes {
             else if (!optional) XposedBridge.log("$TAG: WA drawable '$name' not found; that state stays stock")
         }
         map("message_got_receipt_from_server", State.SENT, media = false)
+        map("message_got_receipt_from_server_rtl", State.SENT, media = false, optional = true)
         map("message_got_receipt_from_target", State.DELIVERED, media = false)
         map("message_got_read_receipt_from_target", State.READ, media = false, optional = true)
         map("message_unsent", State.PENDING, media = false)

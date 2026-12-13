@@ -21,6 +21,8 @@ import java.util.WeakHashMap
 
 private const val TAG = "WaThemer.ActionMode"
 
+private const val FILL = "fills/action_mode_bar"
+
 object ActionModeColors {
 
     private val xprefs: ModulePrefs.WtPrefs by lazy { ModulePrefs.open() }
@@ -45,8 +47,13 @@ object ActionModeColors {
         val barId = res.waId("action_mode_bar", pkg)
         if (barId != 0 && (bg != 0 || icons != 0 || closeRipple != 0)) {
             val closeBtnId = res.waId("action_mode_close_button", pkg)
+            val grad = GradientFills.read(xprefs, Prefs.OVR_ACTION_MODE_BG)
+            if (grad != null) HookLog.arm(FILL, grad.toString())
             ViewThemeDispatcher.onId(barId) { v ->
-                if (bg != 0) v.background = ColorDrawable(bg)
+                if (grad != null) {
+                    if ((v.background as? GradientFill)?.gradient != grad) v.background = GradientFill.rect(grad)
+                    HookLog.hit(FILL)
+                } else if (bg != 0) v.background = ColorDrawable(bg)
                 if (icons != 0 || closeRipple != 0) {
                     walkAndApply(v, icons, closeRipple, closeBtnId)
                     v.post { walkAndApply(v, icons, closeRipple, closeBtnId) }

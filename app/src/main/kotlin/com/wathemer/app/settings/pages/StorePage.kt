@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.wathemer.app.settings.components.ConfirmDialog
 import com.wathemer.app.settings.components.NoticeDialog
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.prefs.EmojiSetLibrary
 import com.wathemer.app.settings.prefs.IconPackLibrary
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.ThemeLibrary
@@ -43,6 +44,7 @@ import com.wathemer.app.settings.tonal.PageTitle
 import com.wathemer.app.settings.tonal.TonalColors
 import com.wathemer.app.settings.tonal.TonalDims
 import com.wathemer.app.settings.tonal.TonalTopBar
+import com.wathemer.app.store.StoreEmoji
 import com.wathemer.app.store.StoreFiles
 import com.wathemer.app.store.StoreIndex
 import com.wathemer.app.store.StoreInstall
@@ -52,6 +54,7 @@ import com.wathemer.app.store.StorePack
 import com.wathemer.app.store.StoreSession
 import com.wathemer.app.store.StoreTheme
 import com.wathemer.app.store.StoreWallpaper
+import com.wathemer.app.util.EmojiSets
 import com.wathemer.app.util.IconPacks
 import java.time.Instant
 import java.time.LocalDate
@@ -116,6 +119,7 @@ fun StorePage(start: String? = null) {
                 if (result.problems.isNotEmpty()) notice = result.problems
             }
             is StoreInstall.Result.WallpaperSaved -> reloadHave++
+            is StoreInstall.Result.EmojiAdded -> reloadHave++
             else -> Unit
         }
     }
@@ -141,6 +145,12 @@ fun StorePage(start: String? = null) {
         prefs.iconPack = pack.id
         reloadHave++
         onMessage("${pack.name} is your icon pack.")
+    }
+
+    fun applyEmoji(set: StoreEmoji) {
+        EmojiSetLibrary.pick(prefs, set.id)
+        reloadHave++
+        onMessage("${set.name} is your emoji style.")
     }
 
     fun applyWallpaper(wallpaper: StoreWallpaper) {
@@ -195,6 +205,7 @@ fun StorePage(start: String? = null) {
                 is StoreTheme -> have.themes[item.id]?.let { applying = it }
                 is StorePack -> applyPack(item)
                 is StoreWallpaper -> applyWallpaper(item)
+                is StoreEmoji -> applyEmoji(item)
             }
         },
         onCancel = { item -> StoreSession.cancel(item.key) },
@@ -285,6 +296,7 @@ internal fun StoreContent(
                                     is StoreTheme -> onTab(themeTab(open.category))
                                     is StoreWallpaper -> { onTab(TAB_WALLPAPERS); onSeeAll(open.category) }
                                     is StorePack -> { onTab(TAB_PACKS); onSeeAll(null) }
+                                    is StoreEmoji -> { onTab(TAB_EMOJI); onSeeAll(null) }
                                 }
                             },
                         )
@@ -322,6 +334,8 @@ internal fun StoreContent(
                         StoreShelvesTab(StoreKind.WALLPAPER, index.wallpaperCategories, index.wallpapers, have, downloads, onOpen, onSeeAll, page)
                     current.id == TAB_PACKS ->
                         StoreShelvesTab(StoreKind.PACK, index.packCategories, index.packs, have, downloads, onOpen, onSeeAll, page)
+                    current.id == TAB_EMOJI ->
+                        StoreShelvesTab(StoreKind.EMOJI, index.emojiCategories, index.emojis, have, downloads, onOpen, onSeeAll, page)
                     else -> StoreThemeTab(index.themes.filter { themeTab(it.category) == current.id }, have, downloads, onOpen, page, sortMenuOpen)
                 }
             }
@@ -329,19 +343,16 @@ internal fun StoreContent(
     }
 }
 
-/** A see-all page: one category of wallpapers or icon packs, with a name and something in it. */
+/** A see-all page: one category of wallpapers, icon packs or emoji sets, with a name and something in it. */
 private class SeeAllPage(val kind: StoreKind, val items: List<StoreItem>, val name: String)
 
-/** The see-all page of [category] on tab [tabId]; only wallpapers and icon packs have one, and only for a non-empty category. */
+/** The see-all page of [category] on tab [tabId]; only wallpapers, icon packs and emoji sets have one, and only for a non-empty category. */
 private fun seeAllOf(index: StoreIndex?, tabId: String?, category: String?): SeeAllPage? {
     if (index == null || category == null) return null
-    val kind = when (tabId) {
-        TAB_WALLPAPERS -> StoreKind.WALLPAPER
-        TAB_PACKS -> StoreKind.PACK
-        else -> return null
-    }
-    val items: List<StoreItem> = if (kind == StoreKind.WALLPAPER) index.wallpapers.filter { it.category == category } else index.packs.filter { it.category == category }
-    val name = (if (kind == StoreKind.WALLPAPER) index.wallpaperCategories else index.packCategories).firstOrNull { it.id == category }?.name
+    val kind = seeAllKind(tabId) ?: return null
+    val (all, categories) = shelfOf(index, kind)
+    val items = all.filter { it.category == category }
+    val name = categories.firstOrNull { it.id == category }?.name
     return if (items.isEmpty() || name == null) null else SeeAllPage(kind, items, name)
 }
 
@@ -385,12 +396,17 @@ private fun loadHave(context: Context, prefs: Prefs): StoreHave {
     val imported = IconPackLibrary.list(context, prefs)
     val inUse = IconPacks.resolve(prefs.iconPack, imported.map { it.id })
     val name = imported.firstOrNull { it.id == inUse }?.name ?: "Default"
+    val sets = EmojiSetLibrary.list(context, prefs)
+    val setInUse = EmojiSets.resolve(prefs.emojiSet, sets.map { it.id })
     return StoreHave(
         themes = savedByStoreId(context),
         packs = imported.associateBy { it.id },
         wallpapers = StoreFiles.savedWallpaperVersions(context),
         packInUse = inUse,
         packInUseName = name,
+        emoji = sets.associateBy { it.id },
+        emojiInUse = setInUse,
+        emojiInUseName = sets.firstOrNull { it.id == setInUse }?.name ?: EmojiSetLibrary.WHATSAPP,
     )
 }
 

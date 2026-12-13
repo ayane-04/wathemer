@@ -43,6 +43,8 @@ import com.wathemer.app.hooks.screens.UpdatesScreen
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.PhotoViewers
+import com.wathemer.app.util.TabOrder
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -56,11 +58,34 @@ object GlassHook {
     private val tilePillTag = tagKey("wathemer-tile-pill")
     private val pickerFabTag = tagKey("wathemer-picker-fab-listener")
 
+    /** Without glass, Tab order and Customize Screens still act on WhatsApp's own screens. */
+    private fun installLayout(app: Application) {
+        if (Application.getProcessName() != app.packageName) {
+            HookLog.skip("install/layout", "only the main process shows the screens these choices shape")
+            return
+        }
+        try {
+            GlassTabOrder.install(app)
+        } catch (t: Throwable) {
+            HookLog.fail("glass/tabOrder", t)
+        }
+        ScreensHook.install(app)
+        // WaEnhancer's name row follows Chats only once an order of ours moves it; WhatsApp's own order is left to WaEnhancer's rule.
+        if (WaeCompat.enabled && TabOrder.effective(TAB_ORDER, IOS_STYLE) != null) {
+            try {
+                armWaeNameRowPlain(app)
+            } catch (t: Throwable) {
+                HookLog.fail("compat/toolbarRow", t)
+            }
+        }
+        HookLog.arm("install/layout", "without Liquid Glass")
+    }
 
     fun install(app: Application) {
         if (!loadGlassPrefs()) {
             XposedBridge.log("[$TAG] disabled by preference")
             HookLog.skip("install/GlassHook", "glass_enabled is off")
+            installLayout(app)
             return
         }
         // Before any pane exists: every capture draws live views, and a ripple in one crashes the frame.
@@ -76,6 +101,8 @@ object GlassHook {
         GlassShader.onCompiled = { what -> HookLog.hit("glass/agsl/$what") }
         // The rim pass asks for a window's record through this, so the engine never imports the hook.
         GlassView.wallpaperRecordFor = { v -> wallpaperRecordOf(v) }
+        // A page another opens over still lays its list out, and its glass must not take that for a scroll.
+        GlassView.pageIsPaused = { v -> activityOf(v)?.let { ActivityLifecycle.isPaused(it) } == true }
         FrostDrawable.iosFor = { v -> iosGlassFor(v) }
         val res = app.resources
         // Density is only available here, so the dp to px conversion cannot live in loadGlassPrefs.
@@ -97,17 +124,12 @@ object GlassHook {
                 "droplet=${GlassNavDroplet.enabled} assemble=${GlassView.assembleOnAppear} " +
                 "stillSkips=${GlassView.stillSkipsScroll} mediaViewer=$MEDIA_VIEWER " +
                 "oneBlur=$ONE_BLUR frostSigma=$frostSigmaScreen snapRadius=$snapRadius optics=$SMALL_OPTICS " +
-                "popupMorph=${GlassPopupMorph.enabled} rowOptics=$ROW_OPTICS immersiveNav=$IMMERSIVE_NAV " +
+                "popupMorph=${GlassPopupMorph.enabled} rowOptics=$ROW_OPTICS listCards=$LIST_CARDS immersiveNav=$IMMERSIVE_NAV " +
                 "iosStyle=$IOS_STYLE glassBubbles=$GLASS_BUBBLES mediaFrame=$MEDIA_FRAME " +
                 "rim=$RIM_ALPHA/${RIM_WIDTH_DP}dp " +
                 "rimAngle=${GlassParams.defaultRimStrokeAngle}",
         )
         if (IOS_STYLE) {
-            try {
-                GlassYouTab.install(app)
-            } catch (t: Throwable) {
-                HookLog.fail("glass/youTab", t)
-            }
             try {
                 GlassNavSize.install(app.classLoader)
             } catch (t: Throwable) {
@@ -145,7 +167,7 @@ object GlassHook {
             HookLog.skip("install/GlassHook", "header or pager_holder id missing")
             return
         }
-        // Before every glass handler, so an area handler on a shared id runs first; after the id check, so no option acts without glass.
+        // Before every glass handler, so an area handler on a shared id runs first; after the id check, so no option acts on glass that never armed.
         ScreensHook.install(app)
 
         // @android:id/list is a framework id getIdentifier cannot resolve; ViewThemeDispatcher matches raw ints.
@@ -248,6 +270,31 @@ object GlassHook {
                 runCatching { injectContentCard(v, label) }
                     .onFailure { XposedBridge.log("[$TAG] $label card threw: $it") }
             }
+        }
+        // Two listed pages swap their scroller for a new one in place; a row every layout of theirs holds leads to it.
+        for ((rowName, owner) in listOf(
+            "defense_mode_landing_description" to "com.whatsapp.security.traffic.SettingsDefenseModeActivity",
+            "settings_optin_fragment" to "com.whatsapp.interopui.setting.InteropSettingsActivity",
+            "settings_allowed_apps" to "com.whatsapp.interopui.setting.InteropSettingsActivity",
+        )) {
+            val rowId = res.waId(rowName, pkg)
+            if (rowId != 0) ViewThemeDispatcher.onId(rowId) { v ->
+                val a = activityOf(v) ?: return@onId
+                if (a.javaClass.name != owner) return@onId
+                val list = scrollerAbove(v) ?: return@onId
+                val label = "${owner.split('.').getOrElse(2) { "page" }}/${a.javaClass.simpleName}"
+                // Posted: content holds the row, and an insert into it from the row's attach would shift its attach loop.
+                list.post {
+                    runCatching { injectContentCard(list, label) }
+                        .onFailure { XposedBridge.log("[$TAG] $label card threw: $it") }
+                }
+            }
+        }
+        // WhatsApp's Compose pages have no View rows or toolbar; their page clearer hands each cleared page over.
+        try {
+            GlassComposePages.install()
+        } catch (t: Throwable) {
+            HookLog.fail("glass/composePages", t)
         }
 
         // ── The media gallery's per-tab grids ──────────────────────────────────────────
@@ -449,8 +496,13 @@ object GlassHook {
             HookLog.arm("compat/trayPlace")
             // Its Floating Bottom Bar: the pill, its glass and the button lifts stand down once the tab bar is seen to have moved.
             HookLog.arm("compat/floatingBar")
+            // Its Jump to First Message disc beside the scroll-down disc, glassed as that one is.
+            HookLog.arm("compat/jumpButton")
+            // Its name row follows the Chats page, wherever Tab order puts that page.
+            HookLog.arm("compat/toolbarRow")
             runCatching { hookWaeTrayPlacement(app, app.classLoader) }
                 .onFailure { logOnce("tray placement hook threw: $it") }
+            val scrollBottomId = res.waId("scroll_bottom", pkg)
             ViewThemeDispatcher.onView { v ->
                 if (v.tag == WAE_FILTERS_TAG) {
                     (v as? ViewGroup)?.let { row ->
@@ -459,6 +511,9 @@ object GlassHook {
                 } else if (isWaeToolbarText(v, homeToolbarId)) {
                     runCatching { dressWaeToolbarText(v as TextView) }
                         .onFailure { logOnce("wae toolbar text threw: $it") }
+                } else if (isWaeJumpButton(v, scrollBottomId)) {
+                    runCatching { glassWaeJumpButton(v as FrameLayout) }
+                        .onFailure { HookLog.fail("compat/jumpButton", it) }
                 }
                 false
             }
@@ -479,11 +534,12 @@ object GlassHook {
                 val frostKids = Runnable {
                     // The segmented capsule takes the whole row, or stands down and leaves the pills below.
                     if (com.wathemer.app.hooks.screens.ChatsListScreen.dressChipRow(hv)) return@Runnable
+                    val sampled = com.wathemer.app.hooks.screens.ChatsListScreen.chipsSampled(hv) || onBareTab(hv)
                     for (i in 0 until hv.childCount) {
                         // iOS style draws its chips as WhatsApp for iPhone does, without glass.
                         runCatching {
                             val chip = hv.getChildAt(i) ?: return@runCatching
-                            if (IOS_STYLE) iosChip(chip) else frost(chip, sampled = com.wathemer.app.hooks.screens.ChatsListScreen.chipsSampled(hv))
+                            if (IOS_STYLE) iosChip(chip) else frost(chip, sampled = sampled)
                         }
                     }
                 }
@@ -1252,11 +1308,14 @@ object GlassHook {
         bubblelessRootIds = intArrayOf(
             res.waId("sticker_root", pkg),
             res.waId("push_to_video_root", pkg),
+            res.waId("conversation_row_sticker_album_sticker_container", pkg),
         ).filter { it != 0 }.toIntArray()
         val dateWrapId = res.waId("date_wrapper", pkg)
-        if (dateWrapId != 0 && bubblelessRootIds.isNotEmpty()) ViewThemeDispatcher.onId(dateWrapId) { v ->
+        // Two stickers sent together each carry a chip, under their own block rather than the row's root.
+        val chipParentIds = bubblelessRootIds + listOf(res.waId("sticker_1", pkg), res.waId("sticker_2", pkg)).filter { it != 0 }
+        if (dateWrapId != 0 && chipParentIds.isNotEmpty()) ViewThemeDispatcher.onId(dateWrapId) { v ->
             val pid = (v.parent as? View)?.id ?: return@onId
-            if (!bubblelessRootIds.contains(pid)) return@onId
+            if (!chipParentIds.contains(pid)) return@onId
             // No clearBg first: the frost replaces the fill anyway, and the stock drawable still holds the inset.
             liquidFrostOnLayout(v, keepPadding = true, optics = true)
         }
@@ -1333,6 +1392,8 @@ object GlassHook {
             val gid = res.waId(n, pkg)
             if (gid == 0) continue
             ViewThemeDispatcher.onId(gid) { v ->
+                // Edit message keeps its own glyph, which WhatsApp tints by state; a white set once here would fight it.
+                if (n == "send" && GlassEditMessage.ownsGlyph(v)) return@onId
                 if (!sendIconColored && !ChatThemes.sendIconOwned(v)) {
                     (v as? ImageView)?.imageTintList =
                         ColorStateList.valueOf(Color.WHITE)
@@ -1347,7 +1408,7 @@ object GlassHook {
         }
 
         // ── The follow button on the updates card ──────────────────────────────────────
-        // No pane fits (every capturable subtree is an ancestor), so the chips' tint-only frost, scoped since button_view is generic.
+        // No pane fits (every capturable subtree is an ancestor), so the chips' frost, scoped since button_view is generic.
         val followContainerId = res.waId("quick_follow_button_container", pkg)
         val followBtnId = res.waId("button_view", pkg)
         if (followBtnId != 0 && followContainerId != 0) {
@@ -1404,7 +1465,7 @@ object GlassHook {
             anc?.takeIf { it.background != null }
                 ?.let { frostOnLayoutWith(it, chipTint(it), it.dp(16f)) }
         }
-        // A transient full-width slab while a follow request runs; the card behind it is enough.
+        // A transient full-width slab while a follow request runs; whatever is behind it, card or wallpaper, is enough for that moment.
         val qfProgressId = res.waId("quick_follow_progressBar", pkg)
         if (qfProgressId != 0) ViewThemeDispatcher.onId(qfProgressId) { v ->
             (v.parent as? View)?.let { p -> if (p.background != null) clearBg(p, "quick follow strip") }
@@ -1505,11 +1566,16 @@ object GlassHook {
 
         // ── The small overlay windows ────────────────────────────────────────────────────
         // Toasts and tooltips live in their own windows, so only their own view can carry glass: the screen behind, from a snapshot.
-        for (n in listOf("toast_layout", "card_container", "skin_tone_selector")) {
+        for (n in listOf("toast_layout", "card_container")) {
             val tid = res.waId(n, pkg)
             if (tid != 0) ViewThemeDispatcher.onId(tid) { v ->
                 behindOrLiquidFrost(v, 16f)
             }
+        }
+        // The skin tone menu's fill is on its popup's panel above these ids, so that panel takes the same frost.
+        for (n in listOf("single_skin_tone_selector", "skin_tone_selector")) {
+            val toneId = res.waId(n, pkg)
+            if (toneId != 0) ViewThemeDispatcher.onId(toneId) { v -> frostSkinToneMenu(v, 16f) }
         }
         for (n in listOf("tooltip_text", "ai_voice_tooltip_container")) {
             val tid2 = res.waId(n, pkg)
@@ -1591,9 +1657,9 @@ object GlassHook {
             val staticId = n == "expressions_tray_view_id"
             ViewThemeDispatcher.onId(trayViewId) { v ->
                 val editor = staticId && emojiCoordId != 0 && v.rootView?.findViewById<View>(emojiCoordId) != null
-                // In a chat only wallpaper lies behind the tray, the list ending above it; any other host keeps its own panel.
+                // In a chat only wallpaper lies behind the tray, the list ending above it, and Edit message shows its chat's; any other host keeps its own panel.
                 val chat = !editor && !inOverlayWindow(v) &&
-                    activityOf(v)?.javaClass?.name?.endsWith(".Conversation") == true
+                    (activityOf(v)?.javaClass?.name?.endsWith(".Conversation") == true || inEditMessage(v))
                 if (!editor && !chat) return@onId
                 runCatching {
                     behindOrLiquidFrost(v, CARD_RADIUS_DP, TINT_ALPHA, forceLabel = if (chat) "chat tray" else null)
@@ -1786,6 +1852,8 @@ object GlassHook {
                 v.setTag(toolbarTitleTag, true)
                 v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncToolbarTitle() }
             }
+            // Edit message clears its own bar once its chat's wallpaper stands behind it; bare on WhatsApp's dim its title can be dark.
+            if (GlassEditMessage.ownsBar(v)) return@onId
             // No pane behind the toolbar; cleared so the blurred wallpaper itself is the frost.
             clearBg(v, "toolbar")
             // Pad the toolbar's end or the pane clips at the screen edge; tighter than the free-floating surfaces.
@@ -1944,6 +2012,8 @@ object GlassHook {
         infoShortcutsInflowId = res.waId("group_info_shortcuts_bar_inflow", pkg)
         infoPictureId = res.waId("picture", pkg)
         infoPhotoOverlayId = res.waId("photo_overlay", pkg)
+        infoTopShadeId = res.waId("top_shade", pkg)
+        infoBottomShadeId = res.waId("bottom_shade", pkg)
         infoTitleId = res.waId("contact_title", pkg)
         infoSubtitleId = res.waId("contact_subtitle", pkg)
         infoGroupTitleId = res.waId("group_title", pkg)
@@ -2108,7 +2178,9 @@ object GlassHook {
 
         if (MEDIA_VIEWER) installMediaViewerGlass(res, pkg)
         runCatching { installComposerGlass(res, pkg) }.onFailure { HookLog.fail("glass/composer", it) }
+        runCatching { GlassEditMessage.install(res, pkg) }.onFailure { HookLog.fail("glass/editMessage", it) }
         runCatching { GlassVoiceNote.install(app) }.onFailure { HookLog.fail("glass/voiceNote", it) }
+        runCatching { GlassBars.install(app) }.onFailure { HookLog.fail("glass/bars", it) }
         runCatching { GlassInsetList.install(app.classLoader) }.onFailure { HookLog.fail("glass/insetList", it) }
 
         armed = true
@@ -2160,7 +2232,7 @@ object GlassHook {
     }
 
     /** Every pane under [decor] takes the window's wallpaper views again: the list a freshly opened chat would give it. */
-    private fun reresolveUnderlays(decor: View) {
+    internal fun reresolveUnderlays(decor: View) {
         fun walk(v: View) {
             if (v is GlassView) v.underlay = wallpaperUnderlayOf(v)
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i) ?: continue)
@@ -2307,6 +2379,11 @@ object GlassHook {
         "com.whatsapp.email.product.",
         "com.whatsapp.accountdelete.account.delete.",
         "com.whatsapp.logout.ui.PrimaryLogoutActivity",
+        "com.whatsapp.security.traffic.SettingsDefenseModeActivity",
+        "com.whatsapp.security.traffic.SettingsDefenseModeSettingListActivity",
+        "com.whatsapp.report.ui.ReportActivity",
+        "com.whatsapp.interopui.setting.InteropSettingsActivity",
+        "com.whatsapp.managedaccount.product.settings.ManagedAccountUnlinkAccountSettingsActivity",
         "com.whatsapp.wamo.ui.settings.",
         "com.whatsapp.companiondevice.LinkedDevicesEnterCode",
         "com.whatsapp.companiondevice.LinkedDeviceEdit",
@@ -2367,9 +2444,11 @@ object GlassHook {
         return (decor.findViewById<View>(pickerContentId) != null).also { pickerPages[a] = it }
     }
 
-    /** Whether this Activity's page takes a card: named in the list or built on the picker layout, never a sheet or one of the two doodle pages. */
+    /** Whether this Activity's page takes a card: named in the list or built on the picker layout, never a sheet, a photo viewer or one of the two doodle pages. */
     internal fun isCardedPage(a: Activity): Boolean {
         val name = a.javaClass.name
+        // The profile photo viewer shares the settings pages' package, but its window keeps no wallpaper for a card to bend.
+        if (PhotoViewers.isViewer(name)) return false
         if (CARDED_ACTIVITY_PREFIXES.none { name.startsWith(it) } && !isMultiPicker(a)) return false
         val simple = a.javaClass.simpleName
         // Sheet activities already carry the sheet pane; a card under a sheet is buried work.

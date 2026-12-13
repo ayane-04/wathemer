@@ -272,6 +272,25 @@ object TonalDims {
     val ButtonHeight = 48.dp
     val ButtonGap = 12.dp
 
+    // ── Gradient side of the colour sheet ──
+    val ModeGap = 18.dp
+    val StripHeight = 96.dp
+    val StripRadius = 16.dp
+    val PairLabelGap = 8.dp
+    val PairsBottom = 20.dp
+    val StopPad = 8.dp
+    val StopGap = 10.dp
+    val StopsGap = 14.dp
+    val SwapSize = 40.dp
+    val SwapGlyph = 20.dp
+    val DirSize = 44.dp
+    val DirRadius = 12.dp
+    val DirGap = 10.dp
+    val DirGlyph = 20.dp
+    val DirRing = 1.5.dp
+    val ModeArt = 44.dp
+    val SheetNoteGap = 14.dp
+
     // ── Dialog, menu and snackbar ──
     val DialogMargin = 24.dp
     val DialogMaxWidth = 560.dp
@@ -381,6 +400,8 @@ object TonalType {
     val RailValue = style(13f, 500, TonalColors.Fg, line = 17f)
     val CompareCaption = style(12f, 600, Color.White, line = 16f)
     val Button = style(15f, 600, TonalColors.Fg)
+    val StopName = style(14f, 500, TonalColors.Fg, line = 18f)
+    val StopHex = style(12f, 400, TonalColors.Muted, line = 16f, tabular = true)
 
     val DialogTitle = style(24f, 500, TonalColors.Fg, line = 32f)
     val DialogSupport = style(14f, 400, TonalColors.Muted, line = 19f)

@@ -15,7 +15,10 @@ import com.wathemer.app.hooks.glass.dp
 import com.wathemer.app.hooks.glass.forceBg
 import com.wathemer.app.hooks.glass.glyphDisc
 import com.wathemer.app.hooks.glass.insideId
+import com.wathemer.app.hooks.glass.onBareTab
 import com.wathemer.app.hooks.glass.tagKey
+import com.wathemer.app.hooks.glass.wallpaperRecordOf
+import com.wathemer.app.hooks.glass.watchFrostPosition
 import kotlin.math.roundToInt
 
 internal object CallsChips {
@@ -59,12 +62,15 @@ internal object CallsChips {
                 held.frost.setTintColor(chipTint(v))
                 return
             }
+            // With no card under the row the circle carries its own blurred copy of the wallpaper.
+            val bare = onBareTab(v)
             val frost = FrostDrawable(
-                v, null, size / 2f, chipTint(v),
+                v, if (bare) { h -> wallpaperRecordOf(h) } else null, size / 2f, chipTint(v),
                 strokeWidth = chipRimWidth(v), strokeColor = chipRim(v),
                 ignorePadding = true,
             )
             val bg = glyphDisc(v, size, frost) ?: return
+            if (bare) watchFrostPosition(v)
             v.setTag(chipTag, ChipState(bg, frost, v.width, v.height))
             forceBg(v, bg, "call chip")
             if (!hit) {

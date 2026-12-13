@@ -1,5 +1,5 @@
-// A static image behind WhatsApp's Activities, injected at index 0 of content's parent at the first resume; a
-// chat with its own entry gets that image, everything else the global one.
+// A static image behind WhatsApp's Activities, injected at index 0 of content's parent at the first resume; a chat with its own
+// entry gets that image, any other chat under Only enable for homescreen the chat screen wallpaper or WhatsApp's own, the rest the global one.
 package com.wathemer.app.hooks.wallpaper
 
 import android.app.Activity
@@ -9,6 +9,7 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -20,12 +21,16 @@ import com.wathemer.app.hooks.ChatThemes
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.WaIds
+import com.wathemer.app.hooks.glass.EDIT_MESSAGE_ACTIVITY
 import com.wathemer.app.hooks.glass.GlassHook
 import com.wathemer.app.hooks.glass.wallpaperImageTag
 import com.wathemer.app.hooks.glass.wallpaperLookTag
 import com.wathemer.app.hooks.waId
+import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
+import com.wathemer.app.settings.prefs.ChatWallpaperLibrary.ChatBackdrop
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.util.HostPackages
+import com.wathemer.app.util.PhotoViewers
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -45,6 +50,8 @@ class WallpaperImage private constructor(
     fun isWallpaperActive(): Boolean = wallpaperActive
 
     private fun installInternal() {
+        // Before the viewer inflates, so the first black it sets is already its own.
+        ActivityLifecycle.onCreatedEarly("photoViewer") { a, _ -> if (PhotoViewers.isViewer(a.javaClass.name)) viewerSeen = true }
         // Never hook Activity.onPostCreate: it is reached only by invoke-super, which ART can inline away.
         // Enabled check lives in the callback so a toggle applies on the next Activity create.
         ActivityLifecycle.onCreated("wallpaper") { activity ->
@@ -76,26 +83,79 @@ class WallpaperImage private constructor(
         // A status composer's canvas colour is the post itself, so nothing here may clear or cover it.
         val cls = activity.javaClass.name
         if (NO_WALLPAPER_PREFIXES.any { cls.startsWith(it) }) return
+        // Edit message is a translucent window whose background is WhatsApp's dim over its chat, so it takes no picture of ours.
+        if (cls == EDIT_MESSAGE_ACTIVITY) return
+        // A photo viewer's black is the photo's stage, and its see-through window shows the page below as the photo is dragged away.
+        if (PhotoViewers.isViewer(cls)) {
+            HookLog.hit(VIEWER_NOTE, activity.javaClass.simpleName)
+            return
+        }
         xprefs.reload()
         if (!xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)) {
             return
         }
-        // The chat's own entry first, for its info screens too; the global image is the fallback here as it is everywhere else.
+        // The chat's own entry first, for its info screens too, then for a chat the chat screen wallpaper; the global image is the fallback unless the chat is left to WhatsApp's.
         val info = ChatThemes.isInfoScreen(cls)
-        if (cls == ChatWallpapers.CONVERSATION || info) {
-            val entry = ChatWallpapers.entryFor(activity, null)
-            if (entry != null) {
-                val prepared = ChatWallpapers.take(activity, entry)
-                if (prepared != null) {
-                    injectWallpaper(activity, prepared.bitmap, WallpaperLook(entry.stamp, entry.dim, entry.blur))
-                    HookLog.hit(if (info) "chat/infoWallpaper" else "chat/wallpaperInject", "stamp ${entry.stamp}")
-                    return
-                }
+        val chat = cls == ChatWallpapers.CONVERSATION
+        if (chat || info) {
+            val own = ChatWallpapers.entryFor(activity, null)
+            val decision = if (chat) ChatWallpapers.decisionAt(activity, own) else null
+            if (decision?.backdrop == ChatBackdrop.STOCK) {
+                // A rebuilt chat keeps its window, and with it a tag naming the old chat's picture.
+                activity.window.decorView.setTag(wallpaperImageTag, null)
+                HookLog.hit("chat/homeOnlyStock")
+                return
             }
+            val entry = ChatWallpapers.pictureOf(own, decision)
+            // A chat whose own picture is late takes the chat screen wallpaper meanwhile, if that one is decoded already.
+            val prepared = entry?.let { ChatWallpapers.take(activity, it) }
+                ?: decision?.shared?.takeIf { it !== entry }?.let { ChatWallpapers.decoded(activity, it) }
+            if (prepared != null) {
+                val shown = if (entry != null && prepared.entry.stamp == entry.stamp) entry else prepared.entry
+                injectWallpaper(activity, BitmapDrawable(activity.resources, prepared.bitmap), WallpaperLook(shown.stamp, shown.dim, shown.blur))
+                val key = when {
+                    info -> "chat/infoWallpaper"
+                    ChatWallpaperLibrary.isChatScreen(shown) -> "chat/chatScreenWallpaper"
+                    else -> "chat/wallpaperInject"
+                }
+                HookLog.hit(key, "stamp ${shown.stamp}")
+                return
+            }
+            // Only enable for homescreen: a chat whose picture is missing or late takes WhatsApp's, while WhatsApp's view is there.
+            if (decision?.homeOnly == true && injectMirror(activity)) return
         }
         val bitmap = globalBitmap(activity) ?: return
-        injectWallpaper(activity, bitmap, globalLook())
+        injectWallpaper(activity, BitmapDrawable(activity.resources, bitmap), globalLook())
     }
+
+    /** WhatsApp's own chat wallpaper drawn in this app's layer, so the glass has it to bend; false without WhatsApp's wallpaper view. */
+    private fun injectMirror(activity: Activity): Boolean {
+        val mirror = mirrorOf(activity) ?: return false
+        injectWallpaper(activity, mirror, MIRROR_LOOK)
+        HookLog.hit("chat/homeOnlyMirror")
+        return true
+    }
+
+    /** A picture of WhatsApp's own wallpaper view, with the theme's window background standing in until WhatsApp's loader fills it. */
+    private fun mirrorOf(activity: Activity): StockWallpaper? {
+        val id = activity.resources.waId("conversation_background", activity.packageName)
+        val stock = (if (id != 0) activity.window.decorView.findViewById<View>(id) else null) as? ImageView
+        if (stock == null) {
+            HookLog.skip("chat/homeOnlyMirror", "no conversation_background in the chat, so WhatsApp's wallpaper cannot be drawn there")
+            return null
+        }
+        return StockWallpaper(stock, standInOf(activity))
+    }
+
+    /** The window background the chat's theme names, standing in until WhatsApp's wallpaper lands. */
+    private fun standInOf(activity: Activity): Drawable? = runCatching {
+        val a = activity.theme.obtainStyledAttributes(intArrayOf(android.R.attr.windowBackground))
+        try {
+            a.getDrawable(0)
+        } finally {
+            a.recycle()
+        }
+    }.getOrNull()
 
     /** Screens whose own background is content, not chrome. Prefix so every composer mode is covered. */
     private val NO_WALLPAPER_PREFIXES = listOf("com.whatsapp.status.composer.")
@@ -144,7 +204,7 @@ class WallpaperImage private constructor(
             }
     }
 
-    private fun injectWallpaper(activity: Activity, bitmap: Bitmap, look: WallpaperLook) {
+    private fun injectWallpaper(activity: Activity, picture: Drawable, look: WallpaperLook) {
         val content = activity.window.decorView.findViewById<View>(android.R.id.content) as? ViewGroup
             ?: return
         // If content.parent is not a ViewGroup the wallpaper lands inside the content frame and gets cut off at the top.
@@ -178,10 +238,11 @@ class WallpaperImage private constructor(
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
         parent.addView(imageView, 0)
-        val dimView = applyLook(activity, parent, imageView, bitmap, look)
+        val dimView = applyLook(activity, parent, imageView, picture, look)
 
         // Writes the tags recheck and the glass read, and for the global look resolves the tint before the first pane.
         runCatching { GlassHook.noteWallpaperInjected(activity.window.decorView, imageView, dimView, look) }
+        if (picture is StockWallpaper) watchStock(activity, picture, imageView, look)
 
         // No full-bleed helper on purpose: the padding is already zero and the top strip is AppCompat's status guard (GlassToolbars clears it).
 
@@ -201,10 +262,8 @@ class WallpaperImage private constructor(
     }
 
     /** Writes what a look changes and nothing else: the image, its blur, and the dim view at index 1. Safe to repeat on a swap. */
-    private fun applyLook(activity: Activity, parent: ViewGroup, imageView: ImageView, bitmap: Bitmap, look: WallpaperLook): View? {
-        if ((imageView.drawable as? BitmapDrawable)?.bitmap !== bitmap) {
-            imageView.setImageDrawable(BitmapDrawable(activity.resources, bitmap))
-        }
+    private fun applyLook(activity: Activity, parent: ViewGroup, imageView: ImageView, picture: Drawable, look: WallpaperLook): View? {
+        if (!samePicture(imageView.drawable, picture)) imageView.setImageDrawable(picture)
         val blur = look.blur.coerceIn(0, 150)
         imageView.setRenderEffect(
             if (blur > 0) RenderEffect.createBlurEffect(blur.toFloat(), blur.toFloat(), Shader.TileMode.CLAMP) else null
@@ -233,6 +292,19 @@ class WallpaperImage private constructor(
         return dimView
     }
 
+    /** A bitmap already on show is not set again, so a swap that keeps the picture draws nothing new. */
+    private fun samePicture(shown: Drawable?, next: Drawable): Boolean =
+        shown === next || (shown is BitmapDrawable && next is BitmapDrawable && shown.bitmap === next.bitmap)
+
+    /** WhatsApp's picture can land after the first frame and change while the chat is open; the glass records follow it. */
+    private fun watchStock(activity: Activity, picture: StockWallpaper, imageView: ImageView, look: WallpaperLook) {
+        val decor = activity.window.decorView
+        picture.watch(decor, imageView) {
+            val parent = imageView.parent as? ViewGroup
+            GlassHook.noteWallpaperSwapped(decor, imageView, parent?.let { dimChildOf(it) }, look)
+        }
+    }
+
     /** The dim view among the parent's direct children; a handful of views, never a tree walk. */
     private fun dimChildOf(parent: ViewGroup): View? {
         for (i in 0 until parent.childCount) {
@@ -242,22 +314,47 @@ class WallpaperImage private constructor(
         return null
     }
 
-    /** Every resume of a chat or its info screen: if its entry changed while it was open, swap the image in place before the frame. */
+    /** Every resume of a chat or its info screen: if its entry changed while it was open, swap the image in place before the frame, or rebuild a chat that must cross. */
     private fun recheck(activity: Activity) {
         val decor = activity.window.decorView
-        val imageView = decor.getTag(wallpaperImageTag) as? ImageView ?: return
-        val look = imageView.getTag(wallpaperLookTag) as? WallpaperLook ?: return
+        val decision = ChatWallpapers.decisionOf(activity)
+        // Only a picture in this window: one kept on the tag through a rebuild belongs to the chat before it.
+        val imageView = (decor.getTag(wallpaperImageTag) as? ImageView)?.takeIf { it.rootView === decor }
+        // A chat that keeps WhatsApp's look holds no picture of ours, yet one of its own can still arrive.
+        if (imageView == null && decision?.backdrop != ChatBackdrop.STOCK) return
         xprefs.reload()
         if (!xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)) return
-        val entry = ChatWallpapers.entryFor(activity, null)
-        val want = entry?.let { WallpaperLook(it.stamp, it.dim, it.blur) } ?: globalLook()
+        val own = ChatWallpapers.entryFor(activity, null)
+        // WhatsApp's fills and the wallpaper's clears are settled as the chat inflates, so a chat that would cross between them starts over.
+        if (decision != null && ChatWallpapers.crosses(decision, own)) {
+            ChatWallpapers.restart(activity, decision)
+            return
+        }
+        if (imageView == null) return
+        val look = imageView.getTag(wallpaperLookTag) as? WallpaperLook ?: return
+        val entry = ChatWallpapers.pictureAt(own, decision, look.stamp)
+        val mirrored = entry == null && decision?.homeOnly == true
+        val want = when {
+            entry != null -> WallpaperLook(entry.stamp, entry.dim, entry.blur)
+            mirrored -> MIRROR_LOOK
+            else -> globalLook()
+        }
         // A chat entry appearing, changing or going is the case; a changed global dim or blur still waits for a restart.
-        if (want.stamp == look.stamp && (want.stamp == 0 || want == look)) return
-        val bitmap = if (entry != null) ChatWallpapers.prepareNow(activity, entry)?.bitmap else globalBitmap(activity)
-        // Null while the prefetch is still running: this resume keeps the global look and a later one swaps.
-        if (bitmap == null) return
+        if (want.stamp == look.stamp && (want.stamp <= 0 || want == look)) {
+            // WhatsApp reloads its own picture as a chat comes back from its wallpaper settings, and that reload may bring no frame.
+            (imageView.drawable as? StockWallpaper)?.lookAgain(imageView)
+            return
+        }
+        val picture: Drawable? = when {
+            entry != null -> ChatWallpapers.prepareNow(activity, entry)?.bitmap?.let { BitmapDrawable(activity.resources, it) }
+            mirrored -> mirrorOf(activity)
+            else -> globalBitmap(activity)?.let { BitmapDrawable(activity.resources, it) }
+        }
+        // Null while the prefetch is still running: this resume keeps the look it has and a later one swaps.
+        if (picture == null) return
         val parent = imageView.parent as? ViewGroup ?: return
-        val dimView = applyLook(activity, parent, imageView, bitmap, want)
+        val dimView = applyLook(activity, parent, imageView, picture, want)
+        if (picture is StockWallpaper) watchStock(activity, picture, imageView, want)
         runCatching { GlassHook.noteWallpaperSwapped(decor, imageView, dimView, want) }
         HookLog.hit("chat/wallpaperSwap", "stamp ${look.stamp} to ${want.stamp}")
         XposedBridge.log("$TAG: ${activity.javaClass.simpleName} swapped from ($look) to ($want)")
@@ -345,6 +442,7 @@ class WallpaperImage private constructor(
                         val v = p.thisObject as? View ?: return
                         val tag = v.tag
                         if (tag is String && tag.startsWith(TAG_PREFIX)) return
+                        if (ChatWallpapers.keepsStock(v)) return
                         runCatching { a00.setInt(v, 0) } // alpha 0 -> WA's own guard skips the fill
                     }
                 },
@@ -377,6 +475,21 @@ class WallpaperImage private constructor(
 
         /** 0xFF010101, one step off pure black on every channel; keep it exact, the offset may matter to the blend. */
         const val DIM_COLOR: Int = -16711423
+
+        /** A chat showing WhatsApp's own wallpaper in this app's layer: WhatsApp's dim, none of this app's, and a stamp no chat entry takes. */
+        private val MIRROR_LOOK = WallpaperLook(-1, 0, 0)
+
+        private const val VIEWER_NOTE = "wallpaper/photoViewer"
+
+        /** Set at the first photo viewer's create; until then no fill pays the lookup below. */
+        @Volatile
+        private var viewerSeen = false
+
+        /** True when [v] lies in a photo viewer's window, whose fills are WhatsApp's own whatever colour they are. */
+        fun inPhotoViewer(v: View): Boolean {
+            if (!viewerSeen) return false
+            return PhotoViewers.isViewer(ChatThemes.activityOf(v.context)?.javaClass?.name)
+        }
 
         /** Set first thing in [install], so a later step that throws still leaves it set; null only if install never got that far. */
         @JvmStatic

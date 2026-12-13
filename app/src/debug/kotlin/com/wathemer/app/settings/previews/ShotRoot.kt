@@ -65,6 +65,7 @@ internal fun RootHost(
     // The renderer draws every preview in one process, so each one starts these from its own state.
     remember {
         UiFlags.movedDismissed.value = false
+        UiFlags.screensMovedDismissed.value = false
         PendingRestart.pending.value = restartPending
         SearchHighlight.target.value = null
         pendingChatRequest.value = chat

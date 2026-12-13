@@ -34,6 +34,7 @@ import com.wathemer.app.settings.tonal.pageRow
 import com.wathemer.app.settings.tonal.rememberPref
 import com.wathemer.app.settings.tonal.reseed
 import com.wathemer.app.settings.tonal.switchRow
+import com.wathemer.app.util.FillGradient
 
 // ── Presets ──
 
@@ -144,7 +145,7 @@ fun ColoursPage() {
         heading("Colours")
         group {
             coreRow(Setting.COLOURS_ACCENT, { core.primary }) { core.primary = it; prefs.primary = it }
-            coreRow(Setting.COLOURS_BACKGROUND, { core.background }) { core.background = it; prefs.background = it }
+            backgroundRow(Setting.COLOURS_BACKGROUND, { core.background }) { core.background = it; prefs.background = it }
             coreRow(Setting.COLOURS_TEXT, { core.text }) { core.text = it; prefs.text = it }
         }
         heading("More")
@@ -159,6 +160,10 @@ fun ColoursPage() {
 
 private fun GroupScope.coreRow(setting: Setting, color: () -> Int, onPick: (Int) -> Unit) {
     tile(setting, setting) { CoreColourRow(setting, color(), onPick) }
+}
+
+private fun GroupScope.backgroundRow(setting: Setting, color: () -> Int, onPick: (Int) -> Unit) {
+    tile(setting, setting) { BackgroundRow(setting, color(), onPick) }
 }
 
 /** The three core colours have no Global chip and no reset: they are the globals. */
@@ -239,9 +244,11 @@ fun StatusBarPage() {
 
 // ── The colour row every override page uses ──
 
-/** A colour that follows the global one while [prefKey] holds 0; [fallback] is the global it shows then. */
+/** A colour that follows the global one while [prefKey] holds 0; [fallback] is the global it shows then. A fill takes a gradient too. */
 internal fun GroupScope.colourRow(setting: Setting, prefKey: String, fallback: Int) {
-    tile(setting, setting) { ColourOverrideRow(setting, prefKey, fallback) }
+    tile(setting, setting) {
+        if (prefKey in FillGradient.FILL_KEYS) FillOverrideRow(setting, prefKey, fallback) else ColourOverrideRow(setting, prefKey, fallback)
+    }
 }
 
 @Composable

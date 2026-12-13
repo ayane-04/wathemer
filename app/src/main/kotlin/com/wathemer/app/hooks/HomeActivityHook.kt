@@ -6,11 +6,13 @@ import android.app.Application
 import android.content.res.ColorStateList
 import android.content.res.Resources
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -28,9 +30,12 @@ import android.widget.ImageView
 import android.widget.TextView
 import com.wathemer.app.hooks.dispatch.TextColorDispatcher
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
+import com.wathemer.app.hooks.glass.FAB_RADIUS_DP
 import com.wathemer.app.hooks.glass.GlassHook
 import com.wathemer.app.hooks.glass.activityOf
 import com.wathemer.app.hooks.glass.armed
+import com.wathemer.app.hooks.glass.ensureBgHook
+import com.wathemer.app.hooks.glass.forceBg
 import com.wathemer.app.hooks.glass.insideId
 import com.wathemer.app.hooks.glass.tagKey
 import com.wathemer.app.hooks.glass.watchActionBar
@@ -38,13 +43,16 @@ import com.wathemer.app.hooks.icons.IconPack
 import com.wathemer.app.hooks.icons.IconPackRuntime
 import com.wathemer.app.hooks.icons.YouTab
 import com.wathemer.app.hooks.icons.isCoverageGlyph
+import com.wathemer.app.hooks.wallpaper.ChatWallpapers
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
+import java.lang.reflect.Method
 
 object HomeActivityHook {
 
@@ -57,6 +65,20 @@ object HomeActivityHook {
     // Tags follow WallpaperImage.TAG_PREFIX so other paint features and findAndHideWallpaperView skip these views.
     private const val WP_TOOLBAR_TAG = "wt_toolbar"
     private const val WP_APPBAR_TAG = "wt_appbar"
+
+    // Ledger names of the fills drawn as a gradient.
+    private const val TOOLBAR_FILL = "fills/toolbar"
+    private const val CONTAINER_FILL = "fills/bottom_nav_container"
+    private const val WRAPPER_FILL = "fills/nav_phoenix_rounded_background_container"
+    private const val NAV_FILL = "fills/bottom_nav"
+    private const val PILL_FILL = "fills/tabPill"
+    private const val FAB_FILL = "fills/fab"
+    private const val MINI_FAB_FILL = "fills/extended_mini_fab"
+    private const val BADGE_FILL = "fills/badge"
+    private const val ROW_FILL = "fills/contact_row_container"
+
+    /** Home's toolbar_container, painted in the toolbar colour by its own hook; resolved only when the home toolbar has a gradient. */
+    private var toolbarContainerId = 0
 
     private val xprefs: ModulePrefs.WtPrefs by lazy { ModulePrefs.open() }
 
@@ -113,15 +135,23 @@ object HomeActivityHook {
 
         // Wallpaper fallback gate. Precedence: user colour > wallpaper-transparent > WA default.
         val wallpaperEnabled = xprefs.getBoolean(Prefs.KEY_WALLPAPER_ENABLED, false)
+        val glassOn = xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false)
 
         // ─── Chat list rows: specialized handler ───────────────────────
         // recolorBg's layer walk cannot reliably mutate RippleDrawable's content, so replace the whole ripple.
-        if (chatlistBg != 0) installChatRowBgHook(pkg, res, chatlistBg)
+        if (chatlistBg != 0) installChatRowBgHook(pkg, res, chatlistBg, GradientFills.read(xprefs, Prefs.OVR_CHATLIST_BG))
 
         // ─── Search bar (separate from chatlist) ───────────────────────
         // my_search_bar the outer pill, search_bar_inner_layout the inner, search_icon the WDSIcon magnifier, search_text the text and hint.
-        hookBg("my_search_bar", searchBarBg, pkg, res)
-        hookBg("search_bar_inner_layout", searchInnerBg, pkg, res)
+        val searchGrad = GradientFills.read(xprefs, Prefs.OVR_SEARCH_BAR_BG)
+        if (searchGrad == null) hookBg("my_search_bar", searchBarBg, pkg, res)
+        else hookFill("my_search_bar", searchGrad, pkg, res) { GradientFill.rect(searchGrad) }
+        val searchInnerGrad = GradientFills.read(xprefs, Prefs.OVR_SEARCH_INNER_BG)
+        // A copy of the pill's shape, which WhatsApp's search screen and bank picker share: replaced, never written into.
+        if (searchInnerGrad == null) hookBg("search_bar_inner_layout", searchInnerBg, pkg, res)
+        else hookFill("search_bar_inner_layout", searchInnerGrad, pkg, res) { v ->
+            GradientFill.like(searchInnerGrad, v.background) ?: GradientFill.round(searchInnerGrad, Float.MAX_VALUE)
+        }
         if (searchIcon != 0) installWdsIconHook(classLoader, pkg, res, "search_icon", searchIcon)
         hookSearchText("search_text", searchText, pkg, res)
 
@@ -137,14 +167,27 @@ object HomeActivityHook {
 
         // ─── Bottom navigation ─────────────────────────────────────────
         // bg and divider are wallpaper-aware; pill, icon and label overrides paint over the transparent bg.
-        hookBgWallpaperAware("bottom_nav", navbarBg, wallpaperEnabled, pkg, res)
-        hookBgWallpaperAware("bottom_nav_container", navbarBg, wallpaperEnabled, pkg, res)
+        val navGrad = GradientFills.read(xprefs, Prefs.OVR_NAVBAR_BG)
+        // WhatsApp's own floating bar: its pill carries the bar colour, and the band under it keeps WhatsApp's fade.
+        if (RedesignColours.tabBarFloats(xprefs, pkg, res)) {
+            RedesignColours.holdPill(navbarBg, navGrad, xprefs.getInt(Prefs.KEY_BACKGROUND, 0), pkg, res)
+            hookBgWallpaperAware("bottom_nav", 0, wallpaperEnabled, pkg, res)
+            hookBgWallpaperAware("bottom_nav_container", 0, wallpaperEnabled, pkg, res)
+        } else if (navGrad == null) {
+            hookBgWallpaperAware("bottom_nav", navbarBg, wallpaperEnabled, pkg, res)
+            hookBgWallpaperAware("bottom_nav_container", navbarBg, wallpaperEnabled, pkg, res)
+        } else {
+            hookNavFill(navGrad, pkg, res)
+        }
         hookBgWallpaperAware("bottom_nav_divider", navbarDivider, wallpaperEnabled, pkg, res)
-        hookBg("navigation_bar_item_active_indicator_view", tabActivePill, pkg, res)
+        val pillGrad = GradientFills.read(xprefs, Prefs.OVR_TAB_ACTIVE_PILL)
+        if (pillGrad == null) hookBg("navigation_bar_item_active_indicator_view", tabActivePill, pkg, res)
+        else hookPillFill(pillGrad, pkg, res)
         // With glass off, a pill in its own colour can hide the toned label, so the text colour takes over when it reads there.
         val textToken = xprefs.getInt(Prefs.KEY_TEXT, 0)
         val pillIcon = if (tabIcon == 0 && tabActivePill != 0 && textToken != 0 &&
-            !xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false) && ColorMap.contrastRatio(textToken, tabActivePill) >= 3f
+            !xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false) &&
+            (pillGrad?.let { GradientFills.worstContrast(textToken, it) } ?: ColorMap.contrastRatio(textToken, tabActivePill)) >= 3f
         ) textToken else tabIcon
         hookIcon("navigation_bar_item_icon_view", pillIcon, pkg, res)
         hookText("navigation_bar_item_large_label_view", tabActiveLbl, pkg, res)
@@ -181,6 +224,11 @@ object HomeActivityHook {
         if (toolbarBg != 0 || toolbarIcons != 0 || chatToolbarBg != 0 || chatToolbarIcons != 0 || wallpaperEnabled || ChatThemes.enabled) {
             val overflowId = res.waId("menuitem_overflow", pkg)
             val toolbarId = res.waId("toolbar", pkg)
+            val meTabAppBarId = if (glassOn) res.waId("me_tab_appbar_layout", pkg) else 0
+            val toolbarGrad = GradientFills.read(xprefs, Prefs.OVR_TOOLBAR_BG)
+            val chatToolbarGrad = GradientFills.read(xprefs, Prefs.CHAT_TOOLBAR_BG)
+            if (toolbarGrad != null) toolbarContainerId = res.waId("toolbar_container", pkg)
+            if (toolbarGrad != null || chatToolbarGrad != null) HookLog.arm(TOOLBAR_FILL, "home $toolbarGrad, chat $chatToolbarGrad")
             if (toolbarId != 0) {
                 ViewThemeDispatcher.onId(toolbarId) { v ->
                     val cls = activityOf(v)?.javaClass?.name ?: return@onId
@@ -190,6 +238,9 @@ object HomeActivityHook {
                         cls.contains("Conversation") && !cls.contains("HomeActivity")
                             // A chat whose theme carries colours has its own bar, and a colour it leaves unset is WhatsApp's.
                             -> ChatThemes.owner(v)?.let { it.toolbarBg to it.toolbarIcons } ?: (chatToolbarBg to chatToolbarIcons)       // chat scope
+                        // Glass clears this toolbar but not the You tab's app bar a fill reaches through it, so there it takes icons only.
+                        cls.contains("HomeActivity") && meTabAppBarId != 0 && insideId(v, meTabAppBarId, 3)
+                            -> 0 to toolbarIcons
                         cls.contains("HomeActivity")
                             -> toolbarBg to toolbarIcons               // home scope
                         cls.contains("ContactInfoActivity")
@@ -204,9 +255,21 @@ object HomeActivityHook {
                             ?.let { it.toolbarBg to it.toolbarIcons } ?: return@onId
                     }
                     if (info != null && (bg != 0 || icons != 0)) HookLog.hit("chat/infoBar", cls.substringAfterLast('.'))
+                    // Only the main tokens carry a gradient; a chat's or a contact's own theme colour stays solid.
+                    val grad = when {
+                        bg == 0 -> null
+                        cls.contains("Conversation") && !cls.contains("HomeActivity") ->
+                            chatToolbarGrad?.takeIf { ChatThemes.owner(v) == null }
+                        cls.contains("HomeActivity") -> toolbarGrad
+                        cls.contains("ContactInfoActivity") -> toolbarGrad?.takeIf { info == null }
+                        else -> null
+                    }
+                    // Only the window's main header shares the strip's gradient: Home's in toolbar_container or Contact info's, never the You tab's.
+                    val band = grad != null && grad === toolbarGrad &&
+                        (!cls.contains("HomeActivity") || (toolbarContainerId != 0 && insideId(v, toolbarContainerId, 1)))
                     // Path A: a user token is painted as set, wallpaper or not.
                     if (bg != 0 || icons != 0) {
-                        applyToolbarTreatment(v, bg, icons, overflowId)
+                        applyToolbarTreatment(v, bg, icons, overflowId, grad, band)
                     }
                     // Path B: bg unset and wallpaper active, force transparent and walk the AppBar ancestors; icons still apply.
                     if (bg == 0 && wallpaperEnabled) {
@@ -217,7 +280,7 @@ object HomeActivityHook {
                 val actionBarId = res.waId("action_mode_bar", pkg)
                 if (wallpaperEnabled && actionBarId != 0) {
                     ViewThemeDispatcher.onId(actionBarId) { bar ->
-                        if (armed) return@onId
+                        if (armed || ChatWallpapers.keepsStock(bar)) return@onId
                         runCatching { watchActionBar(bar, toolbarId, glass = false) }
                             .onFailure { XposedBridge.log("[$TAG] watchActionBar threw: $it") }
                     }
@@ -235,7 +298,7 @@ object HomeActivityHook {
         if (fabBg != 0 || fabIcon != 0) {
             // FAB glyph uses the same brand green as the bg substitution; with only fabBg set it would vanish, so force white.
             val effectiveIcon = if (fabIcon != 0) fabIcon else 0xFFFFFFFF.toInt()
-            installWdsFabHook(classLoader, pkg, res, fabBg, effectiveIcon)
+            installWdsFabHook(classLoader, pkg, res, fabBg, effectiveIcon, GradientFills.read(xprefs, Prefs.OVR_FAB_BG))
         }
         // The pack's FAB glyph, toolbar and action icons; existing tints still colour a template.
         if (pack != null) {
@@ -243,15 +306,14 @@ object HomeActivityHook {
             installToolbarCustomIcons(app, pack)
             installActionIcons(app, pack)
         }
-        if (miniFabBg != 0) installExtendedMiniFabHook(pkg, res, miniFabBg)
+        if (miniFabBg != 0) installExtendedMiniFabHook(pkg, res, miniFabBg, GradientFills.read(xprefs, Prefs.OVR_MINI_FAB_BG))
         // No mini_fab_icon token: the sparkle tint never worked and is not wanted.
         hookText("extended_mini_fab_text", miniFabLabel, pkg, res)
 
         // ─── WDSBadge (chatlist + navbar unread badge) ─────────────────
         // Also armed for glass with no token set: the badges take the frost fill then.
-        val glassOn = xprefs.getBoolean(Prefs.KEY_GLASS_ENABLED, false)
         if (unreadAccent != 0 || unreadCountText != 0 || glassOn) {
-            installWdsBadgeHook(classLoader, pkg, res, unreadAccent, unreadCountText)
+            installWdsBadgeHook(classLoader, pkg, res, unreadAccent, unreadCountText, GradientFills.read(xprefs, Prefs.KEY_UNREAD_ACCENT))
         }
     }
 
@@ -262,6 +324,62 @@ object HomeActivityHook {
         val id = res.waId(name, pkg)
         if (id == 0) return
         ViewThemeDispatcher.onId(id) { v -> recolorBg(v, color) }
+    }
+
+    /** A gradient replaces the drawable, so unlike a tint list it is put back before each frame after WhatsApp repaints. */
+    private fun hookFill(name: String, g: FillGradient, pkg: String, res: Resources, make: (View) -> GradientFill) {
+        val id = res.waId(name, pkg)
+        if (id == 0) return
+        val ledger = "fills/$name"
+        ViewThemeDispatcher.onId(id) { v -> GradientFills.hold(v, g, ledger) { make(v) } }
+        HookLog.arm(ledger, g.toString())
+    }
+
+    /** One gradient over the divider and the bar, on their container; the layers inside go clear so no two stack. */
+    private fun hookNavFill(g: FillGradient, pkg: String, res: Resources) {
+        val containerId = res.waId("bottom_nav_container", pkg)
+        if (containerId != 0) {
+            ViewThemeDispatcher.onId(containerId) { v ->
+                // A container WaEnhancer's Floating Bottom Bar moved is its own and clear; the bar on it carries the gradient.
+                if (floatedByWae(v)) GradientFills.clear(v, CONTAINER_FILL)
+                else GradientFills.hold(v, g, CONTAINER_FILL) { GradientFill.rect(g) }
+            }
+            HookLog.arm(CONTAINER_FILL, g.toString())
+        }
+        // WhatsApp's own floating tab bar puts a pill of its colour here; the bar is painted full width, as the solid colour paints it.
+        val wrapperId = res.waId("nav_phoenix_rounded_background_container", pkg)
+        if (wrapperId != 0) {
+            ViewThemeDispatcher.onId(wrapperId) { v -> GradientFills.clear(v, WRAPPER_FILL) }
+            HookLog.arm(WRAPPER_FILL, "held clear")
+        }
+        val navId = res.waId("bottom_nav", pkg)
+        if (navId != 0) {
+            ViewThemeDispatcher.onId(navId) { v ->
+                // Floated by WaEnhancer, out of the container or with it, the bar carries the gradient in the shape WaEnhancer gives it.
+                if (containerId != 0 && insideId(v, containerId, 3) && !floatedByWae(v.parent as? View)) GradientFills.clear(v, NAV_FILL)
+                else GradientFills.hold(v, g, NAV_FILL, follow = true) { GradientFill.like(g, v.background) ?: GradientFill.rect(g) }
+            }
+            HookLog.arm(NAV_FILL, g.toString())
+        }
+    }
+
+    /** WaEnhancer's Floating Bottom Bar moves the bar's parent into the window's root, where no stock layout puts it. */
+    private fun floatedByWae(v: View?): Boolean = v != null && v.parent === v.rootView
+
+    private val pillFillTag = tagKey("wathemer-pill-fill")
+
+    /** Material sets the indicator's drawable again on every menu refresh and lays nothing out, so the gradient is held at the setter. */
+    private fun hookPillFill(g: FillGradient, pkg: String, res: Resources) {
+        val id = res.waId("navigation_bar_item_active_indicator_view", pkg)
+        if (id == 0) return
+        ensureBgHook()
+        ViewThemeDispatcher.onId(id) { v ->
+            val fill = (v.getTag(pillFillTag) as? GradientFill)?.takeIf { it.gradient == g }
+                ?: GradientFill.round(g, Float.MAX_VALUE).also { v.setTag(pillFillTag, it) }
+            forceBg(v, fill, "active tab pill")
+            HookLog.hit(PILL_FILL)
+        }
+        HookLog.arm(PILL_FILL, g.toString())
     }
 
     /** User colour > wallpaper-transparent > WA default; the runtime gate matters because an enabled wallpaper can fail to load. */
@@ -292,7 +410,7 @@ object HomeActivityHook {
             if (skip?.invoke(v) == true) return@onId
             val effective = when {
                 userColor != 0 -> userColor
-                WallpaperImage.INSTANCE?.isWallpaperActive() == true -> 0
+                WallpaperImage.INSTANCE?.isWallpaperActive() == true && !ChatWallpapers.keepsStock(v) -> 0
                 else -> return@onId
             }
             recolorBg(v, effective)
@@ -395,7 +513,7 @@ object HomeActivityHook {
     private fun installWallpaperToolbarWatcher(view: View, iconColor: Int, overflowId: Int) {
         val backBtnId = view.resources.waId("whatsapp_toolbar_home", view.context.packageName)
         val apply: () -> Unit = {
-            if (WallpaperImage.INSTANCE?.isWallpaperActive() == true) {
+            if (WallpaperImage.INSTANCE?.isWallpaperActive() == true && !ChatWallpapers.keepsStock(view)) {
                 // Gated: a fresh transparent per layout is a real setBackground and an invalidate.
                 if ((view.background as? ColorDrawable)?.color != 0) view.background = ColorDrawable(0)
                 view.tag = WP_TOOLBAR_TAG
@@ -442,10 +560,15 @@ object HomeActivityHook {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    private fun applyToolbarTreatment(view: View, bg: Int, iconColor: Int, overflowId: Int) {
+    private fun applyToolbarTreatment(
+        view: View, bg: Int, iconColor: Int, overflowId: Int,
+        grad: FillGradient? = null, band: Boolean = false,
+    ) {
         val backBtnId = view.resources.waId("whatsapp_toolbar_home", view.context.packageName)
         // ── Always re-run (idempotent paint work) ──
-        if (bg != 0) {
+        if (grad != null) {
+            paintToolbarGradient(view, grad, band)
+        } else if (bg != 0) {
             if ((view.background as? ColorDrawable)?.color != bg) view.background = ColorDrawable(bg)
             var p: ViewParent? = view.parent
             var depth = 0
@@ -466,10 +589,37 @@ object HomeActivityHook {
         if (view.getTag(TOOLBAR_HOOKED_TAG_KEY) == null) {
             view.setTag(TOOLBAR_HOOKED_TAG_KEY, true)
             view.viewTreeObserver.addOnGlobalLayoutListener {
-                if (bg != 0 && (view.background as? ColorDrawable)?.color != bg) view.background = ColorDrawable(bg)
+                // A gradient's layers have holds of their own; a layout can only move where the header ends, which the strip follows.
+                if (grad != null) {
+                    if (band) (view.getTag(toolbarHostTag) as? View)?.let { host -> runCatching { GradientFills.runBand(host) } }
+                } else if (bg != 0 && (view.background as? ColorDrawable)?.color != bg) view.background = ColorDrawable(bg)
                 if (iconColor != 0) walkAndTint(view, iconColor, overflowId, extraIconId = backBtnId)
             }
         }
+    }
+
+    private val toolbarHostTag = tagKey("wathemer-toolbar-fill-host")
+
+    /** One gradient for the header's stacked layers, on the outermost one painted; the layers under it go clear, so no two gradients overlap. */
+    private fun paintToolbarGradient(toolbar: View, g: FillGradient, band: Boolean) {
+        var host: View = toolbar
+        var p: ViewParent? = toolbar.parent
+        var depth = 0
+        while (p is View && depth < 12) {
+            val name = p.javaClass.name
+            // Home's toolbar_container takes the toolbar colour too, from its own hook.
+            if ("AppBar" in name || "CollapsingToolbar" in name || "ActionBar" in name ||
+                (toolbarContainerId != 0 && p.id == toolbarContainerId)
+            ) {
+                GradientFills.clear(host, TOOLBAR_FILL)
+                host = p
+            }
+            p = p.parent
+            depth++
+        }
+        GradientFills.hold(host, g, TOOLBAR_FILL) { GradientFill.rect(g) }
+        toolbar.setTag(toolbarHostTag, host)
+        if (band) GradientFills.runBand(host)
     }
 
     // Hoisted defaults: the walk recurses per node, and a filter per node is garbage on every layout pass.
@@ -514,7 +664,7 @@ object HomeActivityHook {
 
     private fun installWdsFabHook(
         classLoader: ClassLoader, pkg: String, res: Resources,
-        bgColor: Int, iconColor: Int,
+        bgColor: Int, iconColor: Int, grad: FillGradient?,
     ) {
         val cls = WaIds.clazz(classLoader, "com.whatsapp.ui.wds.components.fab.WDSFab", "FAB tint")
             ?: return
@@ -529,12 +679,17 @@ object HomeActivityHook {
         val fabId = res.waId("fab", pkg)
         if (fabId == 0) return
         val bgTint = if (bgColor != 0) ColorStateList.valueOf(bgColor) else null
+        // WDSFab draws nothing but a tint, so a gradient goes on a pane behind it, which clears the button's own fill once it stands there.
+        val clearTint = if (grad != null && bgTint != null) ColorStateList.valueOf(Color.TRANSPARENT) else null
         val iconTint = if (iconColor != 0) ColorStateList.valueOf(iconColor) else null
+        if (grad != null) HookLog.arm(FAB_FILL, grad.toString())
         onFab(fabId) { v ->
             if (bgTint != null && a03 != null) {
                 runCatching { a03.set(v, bgTint) }
                 v.backgroundTintList = bgTint
                 verifyFabTint(v.backgroundTintList, bgTint, "background")
+                // Until the pane is in place, and for good where the parent cannot hold one, the button shows the first colour.
+                if (clearTint != null && grad != null && cls.isInstance(v)) fabPane(v, grad, a03, clearTint, bgTint)
             }
             if (iconTint != null && a04 != null && v is ImageView) {
                 runCatching { a04.set(v, iconTint) }
@@ -543,6 +698,28 @@ object HomeActivityHook {
             }
         }
     }
+
+    /** The pane behind a gradient FAB, in the FAB's own corner; [solid] is the fill the FAB gets back if the pane gives up. */
+    private fun fabPane(fab: View, g: FillGradient, a03: Field, clear: ColorStateList, solid: ColorStateList) =
+        FillPane.attach(
+            fab, GradientFill.round(g, fabCorner(fab)), FAB_FILL,
+            clear = { keepFabCleared(it, a03, clear) },
+            restore = { runCatching { a03.set(it, solid) }; it.backgroundTintList = solid },
+        )
+
+    /** Clears the fill, and again after WhatsApp restyles the button; false once the widget will not keep it, which leaves it stock. */
+    private fun keepFabCleared(fab: View, a03: Field, clear: ColorStateList): Boolean {
+        if (fab.backgroundTintList === clear) return true
+        runCatching { a03.set(fab, clear) }
+        fab.backgroundTintList = clear
+        return fab.backgroundTintList === clear
+    }
+
+    /** The button's corner from its WDS style; WhatsApp's own corner for the main button when the style cannot be read. */
+    private fun fabCorner(fab: View): Float = runCatching {
+        val style = XposedHelpers.callMethod(fab, "getWdsFabStyle")
+        fab.resources.getDimensionPixelSize(XposedHelpers.getIntField(style, "cornerRadius")).toFloat()
+    }.getOrNull()?.takeIf { it > 0f } ?: (FAB_RADIUS_DP * fab.resources.displayMetrics.density)
 
     private var loggedFabTintIgnored = false
 
@@ -603,19 +780,22 @@ object HomeActivityHook {
 
     private const val ROW_BG_DRAWABLE_TAG = -1167196165
 
-    private fun installChatRowBgHook(pkg: String, res: Resources, color: Int) {
+    private fun installChatRowBgHook(pkg: String, res: Resources, color: Int, grad: FillGradient?) {
         val id = res.waId("contact_row_container", pkg)
         if (id == 0) return
         val rippleTint = ColorStateList.valueOf(0x33FFFFFF)
+        if (grad != null) HookLog.arm(ROW_FILL, grad.toString())
         ViewThemeDispatcher.onId(id) { v ->
             val apply = {
                 runCatching {
                     // Only when ours is gone: a fresh ripple per layout restarts a press and redraws every row.
                     val ours = v.getTag(ROW_BG_DRAWABLE_TAG) as? Drawable
                     if (ours == null || v.background !== ours) {
-                        val d = RippleDrawable(rippleTint, ColorDrawable(color), null)
+                        // Every row carries the whole gradient: only the bubbles can be fixed to the screen.
+                        val d = RippleDrawable(rippleTint, if (grad != null) GradientFill.rect(grad) else ColorDrawable(color), null)
                         v.setTag(ROW_BG_DRAWABLE_TAG, d)
                         v.background = d
+                        if (grad != null) HookLog.hit(ROW_FILL)
                     }
                 }
             }
@@ -632,9 +812,15 @@ object HomeActivityHook {
 
     private const val MINI_FAB_LISTENER_TAG = -1167196164
 
-    private fun installExtendedMiniFabHook(pkg: String, res: Resources, color: Int) {
+    private fun installExtendedMiniFabHook(pkg: String, res: Resources, color: Int, grad: FillGradient?) {
         val id = res.waId("extended_mini_fab", pkg)
         if (id == 0) return
+        if (grad != null) {
+            // WhatsApp's outline clip keeps the stadium; WhatsApp's tint never reaches the gradient.
+            ViewThemeDispatcher.onId(id) { v -> GradientFills.hold(v, grad, MINI_FAB_FILL) { GradientFill.rect(grad) } }
+            HookLog.arm(MINI_FAB_FILL, grad.toString())
+            return
+        }
         ViewThemeDispatcher.onId(id) { v ->
             val apply = {
                 v.background = ColorDrawable(color)
@@ -654,12 +840,17 @@ object HomeActivityHook {
 
     private fun installWdsBadgeHook(
         classLoader: ClassLoader, pkg: String, res: Resources,
-        unreadBg: Int, unreadText: Int,
+        unreadBg: Int, unreadText: Int, grad: FillGradient?,
     ) {
         val cls = tryLoadWdsBadgeClass(classLoader) ?: return
         val getBgPaint = WaIds.method(cls, "getBgPaint", "unread badge background")
         val getTextPaint = WaIds.method(cls, "getTextPaint", "unread badge text")
         if (getBgPaint == null && getTextPaint == null) return
+        // Null on a dot, so a dot keeps one colour, which WhatsApp may set itself; without the method every badge takes the gradient.
+        val quantity = if (grad != null) runCatching { cls.getDeclaredMethod("getQuantityText") }.getOrNull() else null
+        // A new state object is a changed badge, so the count text is formatted once per change instead of once per draw.
+        val badgeState = if (quantity != null) runCatching { cls.getDeclaredMethod("getState") }.getOrNull() else null
+        if (grad != null) HookLog.arm(BADGE_FILL, if (quantity == null) "$grad, getQuantityText not found" else grad.toString())
 
         // Tag any matching badge view with [bg, text]; onDraw hook reads it.
         val unreadId = res.waId("conversations_row_message_count", pkg)
@@ -686,7 +877,18 @@ object HomeActivityHook {
                     val text = tag[1].takeIf { it != 0 }
                         ?: GlassHook.badgeGlassText()
                     if (bg != 0 && getBgPaint != null) {
-                        runCatching { (getBgPaint.invoke(view) as? Paint)?.color = bg }
+                        runCatching {
+                            val paint = getBgPaint.invoke(view) as? Paint ?: return@runCatching
+                            val shader = if (grad != null && bg == grad.from) badgeShader(view, grad, quantity, badgeState) else null
+                            if (shader != null) {
+                                if (paint.shader !== shader) paint.shader = shader
+                                if (paint.alpha != 255) paint.alpha = 255
+                            } else {
+                                // The paint is WhatsApp's own, so a solid colour clears whatever shader the gradient left on it.
+                                if (paint.shader != null) paint.shader = null
+                                paint.color = bg
+                            }
+                        }
                     }
                     if (text != 0 && getTextPaint != null) {
                         runCatching { (getTextPaint.invoke(view) as? Paint)?.color = text }
@@ -696,6 +898,39 @@ object HomeActivityHook {
         }.onFailure {
             XposedBridge.log("$TAG: WDSBadge.onDraw hook FAILED; unread badge tinting is OFF: $it")
         }
+    }
+
+    private val badgeShadeTag = tagKey("wathemer-badge-shade")
+
+    /** Per badge view: its shader for one size, and whether the state last read shows a count. */
+    private class BadgeShade {
+        var w = 0
+        var h = 0
+        var shader: Shader? = null
+        var state: Any? = null
+        var count = false
+    }
+
+    /** The badge's shader, made again only when its size changes; null on a dot and before the badge has a size. */
+    private fun badgeShader(view: View, g: FillGradient, quantity: Method?, state: Method?): Shader? {
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0) return null
+        val s = view.getTag(badgeShadeTag) as? BadgeShade ?: BadgeShade().also { view.setTag(badgeShadeTag, it) }
+        if (quantity != null) {
+            val st = state?.invoke(view)
+            // Without the state getter the count is read at every draw.
+            if (st == null || st !== s.state) {
+                s.count = quantity.invoke(view) != null
+                s.state = st
+            }
+            if (!s.count) return null
+        }
+        val cur = s.shader
+        if (cur != null && s.w == w && s.h == h) return cur
+        s.w = w
+        s.h = h
+        return GradientFills.shader(g, w.toFloat(), h.toFloat()).also { s.shader = it }
     }
 
     // ── WDSIcon: A02 drives the tint, imageTintList no-ops; per-view tag. ────────────────────

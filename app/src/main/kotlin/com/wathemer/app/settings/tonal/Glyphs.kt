@@ -39,6 +39,10 @@ enum class Glyph(val key: String, @param:DrawableRes val res: Int) {
     Extras("extras", R.drawable.tn_extras),
     Themes("themes", R.drawable.tn_themes),
     Store("store", R.drawable.tn_store),
+    Donate("donate", R.drawable.tn_donate),
+    Qr("qr", R.drawable.tn_qr),
+    Coffee("coffee", R.drawable.tn_coffee),
+    Eth("eth", R.drawable.tn_eth),
     Unread("unread", R.drawable.tn_unread),
     Selection("selection", R.drawable.tn_selection),
     StatusBar("statusbar", R.drawable.tn_statusbar),
@@ -74,7 +78,10 @@ enum class Glyph(val key: String, @param:DrawableRes val res: Int) {
     Calls("calls", R.drawable.tn_calls),
     Communities("communities", R.drawable.tn_communities),
     Profile("profile", R.drawable.tn_profile),
+    Screens("screens", R.drawable.tn_screens),
     Sort("sort", R.drawable.tn_sort),
+    Swap("swap", R.drawable.tn_swap),
+    Arrow("arrow", R.drawable.tn_arrow),
     ChevronRight("chevronright", R.drawable.tn_chevron_right);
 
     companion object {
@@ -99,6 +106,8 @@ data class Tone(val fill: Color, val glyph: Color) {
             "extras" to Tone(Color(0xFFC98C56).copy(alpha = 0.16f), Color(0xFFE2A882)),
             "themes" to Tone(Color(0xFFC9684E).copy(alpha = 0.18f), Color(0xFFE1997F)),
             "store" to Tone(Color(0xFFC8985C).copy(alpha = 0.17f), Color(0xFFD9B486)),
+            "donate" to Tone(Color(0xFFC75F7E).copy(alpha = 0.18f), Color(0xFFE59AB0)),
+            "screens" to Tone(Color(0xFFB07C9E).copy(alpha = 0.18f), Color(0xFFD2A5C6)),
         )
 
         /** The tone of a top-level page by its glyph key; any other page gets the default. */

@@ -16,6 +16,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.AbsListView
 import android.widget.FrameLayout
+import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.IosRecipe
 import com.wathemer.app.hooks.HookLog
@@ -1326,16 +1327,7 @@ internal fun composePane(
         glass = GlassView(footer.context).apply {
             backdrop = backdropView
             underlay = wallpaperUnderlay(footer)
-            params.apply {
-                downsample = DOWNSAMPLE
-                blurRadius = footer.dp(BLUR_DP)
-                refractionEnabled = true
-                bevelFraction = BEVEL_FRACTION
-                depthRatio = DEPTH_RATIO
-                maxDisplacePx = footer.dp(DISPLACE_DP)
-                fresnelStrength = 0.5f
-                tintColor = glassTint(TINT_ALPHA)
-            }
+            params.composeRecipe(footer)
         }
         // Index 0, so WhatsApp's own icons and the text field keep painting on top of it.
         footer.addView(glass, 0, FrameLayout.LayoutParams(0, 0))
@@ -1354,10 +1346,25 @@ internal fun composePane(
         lp.topMargin = t
         lp.gravity = Gravity.TOP or Gravity.START
         glass.layoutParams = lp
-        // Capped: height/2 on a two-row compose box sweeps the corners across the quote's thumbnail.
-        glass.params.cornerRadius = if (corner >= 0f) minOf(corner, (b - t) / 2f) else minOf((b - t) / 2f, footer.dp(COMPOSE_MAX_RADIUS_DP))
+        glass.params.cornerRadius = composeRadius(footer, (b - t).toFloat(), corner)
     }
 }
+
+/** The compose panes' glass, the chat's and the edit screen's, from one recipe so the two read as one material. */
+internal fun GlassParams.composeRecipe(host: View) {
+    downsample = DOWNSAMPLE
+    blurRadius = host.dp(BLUR_DP)
+    refractionEnabled = true
+    bevelFraction = BEVEL_FRACTION
+    depthRatio = DEPTH_RATIO
+    maxDisplacePx = host.dp(DISPLACE_DP)
+    fresnelStrength = 0.5f
+    tintColor = glassTint(TINT_ALPHA)
+}
+
+/** A compose pane's corner at height [h]: [corner] when given, else half the height capped, as half a two-row box sweeps across the quote's thumbnail. */
+internal fun composeRadius(host: View, h: Float, corner: Float = -1f): Float =
+    if (corner >= 0f) minOf(corner, h / 2f) else minOf(h / 2f, host.dp(COMPOSE_MAX_RADIUS_DP))
 
 /** The compose row's glass for a glint: the pill's pane in slot 0, the send button's in slot 1; returns how many exist. */
 internal fun composePanes(out: Array<GlassView?>): Int {
@@ -1380,7 +1387,7 @@ internal fun composePanes(out: Array<GlassView?>): Int {
 }
 
 /** How far the compose pill is grown past `input_layout` so its icons are not flush. */
-private const val COMPOSE_PILL_PAD_DP = 5f
+internal const val COMPOSE_PILL_PAD_DP = 5f
 
 /** How far the compose row sits off the bottom edge, so the pill reads as floating rather than docked. */
 private const val COMPOSE_PILL_LIFT_DP = 6f

@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.TypedValue
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.dexkit.Deobfuscator
+import com.wathemer.app.util.IconBalance
 import com.wathemer.app.util.IconCoverageTable
 import com.wathemer.app.util.IconIdsFile
 import com.wathemer.app.util.IdTable
@@ -347,6 +348,8 @@ internal object IconCoverage {
             val w = stock.intrinsicWidth
             val h = stock.intrinsicHeight
             if (w <= 0 || h <= 0) return
+            // A stock box that is a whole button gets the glyph at icon size, not stretched to the box.
+            val share = IconBalance.boxShare(key, maxOf(w, h), res.displayMetrics.density)
             val night = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             val ink = if (source.colour) 0 else StockInk.of(stock, id, p.args[4] as? Resources.Theme, night)
             // Mirrors where WhatsApp's own glyph does, which is also where a second flip by a wrapper around it would undo the first.
@@ -354,13 +357,13 @@ internal object IconCoverage {
             val changing = stock.changingConfigurations
             if (stock is BitmapDrawable) {
                 val dpi = res.displayMetrics.densityDpi
-                val bitmap = RasterCache.get(key, source, w, h, dpi, ink) ?: return
+                val bitmap = RasterCache.get(key, source, w, h, dpi, ink, share) ?: return
                 p.result = RasterGlyph.of(bitmap, dpi, source.zoom, source.colour, mirrors, changing, res)
             } else {
-                p.result = StockSizedGlyph.of(source, w, h, ink, mirrors, changing)
+                p.result = StockSizedGlyph.of(source, w, h, ink, mirrors, changing, share)
             }
             HookLog.hit(HOOK, key)
-            if (swapped.add(key)) logFirst(key, res, id)
+            if (swapped.add(key)) logFirst(key, res, id, share)
         } finally {
             depth.n--
         }
@@ -380,9 +383,10 @@ internal object IconCoverage {
     }
 
     /** The first few keys to be swapped are named once, with the drawable that was replaced, so the log shows the hook working. */
-    private fun logFirst(key: String, res: Resources, id: Int) {
+    private fun logFirst(key: String, res: Resources, id: Int, share: Float) {
         val n = swapped.size
-        if (n <= MAX_LISTED * 5) XposedBridge.log("$TAG: first swap of $key for ${runCatching { res.getResourceEntryName(id) }.getOrDefault("#$id")}")
+        val fitted = if (share < 1f) ", fitted to an icon-sized square" else ""
+        if (n <= MAX_LISTED * 5) XposedBridge.log("$TAG: first swap of $key for ${runCatching { res.getResourceEntryName(id) }.getOrDefault("#$id")}$fitted")
         else if (n == MAX_LISTED * 5 + 1) XposedBridge.log("$TAG: more keys are swapped than are listed")
     }
 

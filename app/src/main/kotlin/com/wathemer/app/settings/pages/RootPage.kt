@@ -75,6 +75,9 @@ private val MovedLines = listOf(
     "Use iOS icon pack moved to Extras > Icons",
 )
 
+/** Kept apart from [MovedLines]: it has a flag of its own, so a card dismissed long ago shows this line alone. */
+private const val ScreensMovedLine = "Customize Screens moved from Liquid Glass to the main page, with Tab order in it"
+
 /** [listState] is for previews that start scrolled. */
 @Composable
 fun RootPage(listState: LazyListState = rememberLazyListState()) {
@@ -139,6 +142,7 @@ internal fun RootContent(listState: LazyListState, themeCountOf: () -> Int, stor
             pageRow(Screen.GlobalColors, state = { snapshot.value.let { detectPresetName(it.primary, it.background, it.text) } })
             pageRow(Screen.Homescreen)
             pageRow(Screen.Chat)
+            pageRow(Screen.GlassScreens, summary = { changesInScreens(prefs) ?: Screen.GlassScreens.summary })
             pageRow(Screen.Wallpaper, state = { wallpaperState(snapshot.value) })
             pageRow(Screen.LiquidGlass, state = { glassState(prefs, snapshot.value) })
             pageRow(Screen.Extras)
@@ -159,6 +163,7 @@ internal fun RootContent(listState: LazyListState, themeCountOf: () -> Int, stor
             pageRow(Screen.ThemeStore, state = storeHint)
             if (newer) pageRow(Screen.Updates, state = { prefs.updateVersion }, title = "Update available")
         }
+        group { pageRow(Screen.Donate) }
     }
 }
 
@@ -225,7 +230,7 @@ internal fun SearchPill(onClick: () -> Unit) {
 private fun MovedBlock() {
     val context = LocalContext.current
     AnimatedVisibility(
-        visible = !UiFlags.movedDismissed.value,
+        visible = !UiFlags.movedDismissed.value || !UiFlags.screensMovedDismissed.value,
         exit = fadeOut(tween(TonalDims.MovedFadeMillis)) + scaleOut(tween(TonalDims.MovedScaleMillis), TonalDims.MovedScaleTo),
     ) {
         MovedCard { UiFlags.dismissMoved(context) }
@@ -235,6 +240,13 @@ private fun MovedBlock() {
 /** The one-time note about settings that changed place; [onDismiss] is the close button. */
 @Composable
 internal fun MovedCard(onDismiss: () -> Unit) {
+    // Taken once, so the lines stay while the card fades out after the flags flip.
+    val lines = remember {
+        buildList {
+            if (!UiFlags.movedDismissed.value) addAll(MovedLines)
+            if (!UiFlags.screensMovedDismissed.value) add(ScreensMovedLine)
+        }
+    }
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(TonalDims.MovedRadius)).background(TonalColors.CoralTonal)) {
         Column(Modifier.padding(horizontal = TonalDims.MovedPadH, vertical = TonalDims.MovedPadV)) {
             Text(
@@ -243,7 +255,7 @@ internal fun MovedCard(onDismiss: () -> Unit) {
                 modifier = Modifier.padding(end = TonalDims.MovedTitleEnd, bottom = TonalDims.MovedTitleGap).semantics { heading() },
             )
             Column(verticalArrangement = Arrangement.spacedBy(TonalDims.MovedLineGap)) {
-                for (line in MovedLines) MovedLine(line)
+                for (line in lines) MovedLine(line)
             }
         }
         MovedClose(onDismiss, Modifier.align(Alignment.TopEnd))

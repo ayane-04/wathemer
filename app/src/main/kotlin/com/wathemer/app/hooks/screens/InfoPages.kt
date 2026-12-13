@@ -1,7 +1,8 @@
-// Info pages: the photo backdrop behind the header and the action buttons as glass tiles.
+// Info pages: the photo backdrop behind the header and the action buttons as tiles, glass ones under Liquid Glass.
 package com.wathemer.app.hooks.screens
 
 import android.app.Application
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -13,19 +14,28 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import com.wathemer.app.glass.BitmapBlur
 import com.wathemer.app.glass.GlassView
+import com.wathemer.app.hooks.ColorMap
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.clearBg
 import com.wathemer.app.hooks.glass.dp
+import com.wathemer.app.hooks.glass.ensureBgHook
+import com.wathemer.app.hooks.glass.forceBg
 import com.wathemer.app.hooks.glass.frost
+import com.wathemer.app.hooks.glass.isNight
 import com.wathemer.app.hooks.glass.logOnce
 import com.wathemer.app.hooks.glass.tagKey
 import com.wathemer.app.hooks.waId
+import com.wathemer.app.util.PlainLook
 import com.wathemer.app.util.ScreenOptions
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
@@ -65,10 +75,14 @@ internal object InfoPages {
     /** A dark film over the blur, so the circle and the bar's glyphs keep their contrast. */
     private const val DIM = 0x4D08060E
 
+    /** The lift [syncBackdrop] is given when the glass header drives it, which reads the screen itself. */
+    private const val UNDER_GLASS = -1
+
     fun install(app: Application) {
         val res = app.resources
         val pkg = app.packageName
-        backdrop = ScreenOpts.on(ScreenOptions.INFO_HEADER)
+        // By its own id: Full photo is a choice past the first as well, and it draws no backdrop.
+        backdrop = ScreenOpts.of(ScreenOptions.INFO_HEADER) == "backdrop"
         tiles = ScreenOpts.on(ScreenOptions.INFO_BUTTONS)
         photoId = res.waId("wds_profile_picture", pkg)
         tileGroupIds = intArrayOf(
@@ -87,11 +101,32 @@ internal object InfoPages {
                 HookLog.skip("screens/infoTiles", "the action tile groups did not resolve")
             }
         }
+        // Glass only: without it the choice gives way to Photo circle before it reaches here.
+        if (ScreenOpts.of(ScreenOptions.INFO_HEADER) == "full") {
+            try {
+                InfoFullPhoto.install(app)
+            } catch (t: Throwable) {
+                HookLog.fail("screens/infoFullPhoto", t)
+            }
+        }
+        if (ScreenOpts.glass) return
+        // Without glass nothing else reaches these views: the header's driver and the tiles' handler are this area's own.
+        if (backdrop) ScreensPlainInfo.install(app)
+        if (!tiles) return
+        val iconId = res.waId("action_tile_icon", pkg)
+        if (iconId == 0) {
+            tiles = false
+            HookLog.skip("screens/infoTiles", "action_tile_icon did not resolve")
+            return
+        }
+        // WhatsApp sets both backgrounds again whenever a tile is enabled or disabled.
+        ensureBgHook()
+        ViewThemeDispatcher.onId(iconId) { v -> tileFor(v) }
     }
 
     // ── Action tiles ───────────────────────────────────────────────────────────────
 
-    /** True when the tile took the glass, so the shared handler must not frost the icon too. */
+    /** True when the tile took the look, so the shared glass handler must not frost the icon too. */
     fun tileFor(icon: View): Boolean {
         if (!tiles) return false
         var p: Any? = icon.parent
@@ -109,6 +144,15 @@ internal object InfoPages {
         val tile = icon.parent as? ViewGroup ?: return false
         // WhatsApp gives the icon its own pill and ripple at bind; transparent and forced, the tile is the only glass.
         clearBg(icon, "info tile icon")
+        if (!ScreenOpts.glass) {
+            // A solid tile needs no size, so it is forced once; the interceptor holds it from then on.
+            if (tile.getTag(tileListenerTag) == null) {
+                tile.setTag(tileListenerTag, true)
+                forceBg(tile, plainTile(tile), "info tile")
+                HookLog.hit("screens/infoTiles", "without glass")
+            }
+            return true
+        }
         val apply = Runnable {
             runCatching {
                 frost(tile, allowSquare = true, ignorePadding = true, radiusOverride = tile.dp(TILE_RADIUS_DP), forceLabel = "info tile")
@@ -123,22 +167,36 @@ internal object InfoPages {
         return true
     }
 
+    /** WhatsApp's own corner in the neutral lift, with a ripple, since the press feedback went with the icon's pill. */
+    private fun plainTile(tile: View): Drawable {
+        val night = isNight(tile)
+        val shape = GradientDrawable()
+        shape.setColor(PlainLook.lift(night))
+        shape.cornerRadius = tile.dp(TILE_RADIUS_DP)
+        return RippleDrawable(ColorStateList.valueOf(PlainLook.pressed(night)), shape, null)
+    }
+
     // ── Photo backdrop ─────────────────────────────────────────────────────────────
 
-    /** The blurred photo behind the open header; [progress] is 0 open and 1 collapsed. */
-    fun syncBackdrop(header: ViewGroup, progress: Float) {
-        if (!backdrop) return
-        val host = header as? FrameLayout ?: return
-        if (host.width <= 0 || host.height <= 0) return
+    /** The blurred photo behind the open header; [progress] is 0 open and 1 collapsed, and [plainLift] how far up it runs with glass off; true while it shows. */
+    fun syncBackdrop(header: ViewGroup, progress: Float, plainLift: Int = UNDER_GLASS): Boolean {
+        if (!backdrop) return false
+        val host = header as? FrameLayout ?: return false
+        if (host.width <= 0 || host.height <= 0) return false
         val photo = photoOf(host)
         val bitmap = (photo?.drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled }
         val view = (host.getTag(backdropTag) as? WeakReference<*>)?.get() as? ImageView
         if (bitmap == null) {
             if (view != null && view.visibility != View.GONE) view.visibility = View.GONE
-            return
+            return false
         }
-        host.getLocationOnScreen(headerAt)
-        val lift = headerAt[1].coerceAtLeast(0)
+        val glass = plainLift == UNDER_GLASS
+        val lift = if (glass) {
+            host.getLocationOnScreen(headerAt)
+            headerAt[1].coerceAtLeast(0)
+        } else {
+            plainLift
+        }
         var back = view?.takeIf { it.parent === host }
         if (back == null) {
             back = ImageView(host.context).apply {
@@ -159,19 +217,22 @@ internal object InfoPages {
         }
         if ((back.getTag(sourceTag) as? WeakReference<*>)?.get() !== bitmap) {
             back.setTag(sourceTag, WeakReference(bitmap))
-            val soft = build(bitmap, host.width.toFloat() / (host.height + lift).coerceAtLeast(1))
+            // Without glass WhatsApp's own ink sits on the photo, dark ink too, so the film follows the ink the theme leaves.
+            val film = if (glass) DIM else PlainLook.veilUnder(ColorMap.substitute(PlainLook.ink(isNight(host))))
+            val soft = build(bitmap, host.width.toFloat() / (host.height + lift).coerceAtLeast(1), film)
             if (soft == null) {
                 back.visibility = View.GONE
-                return
+                return false
             }
             back.setImageDrawable(BitmapDrawable(host.resources, soft))
             HookLog.hit("screens/infoBackdrop", "${soft.width}x${soft.height}")
         }
-        if (back.drawable == null) return
+        if (back.drawable == null) return false
         val alpha = (1f - progress).coerceIn(0f, 1f)
         val want = if (alpha < 0.01f) View.GONE else View.VISIBLE
         if (back.visibility != want) back.visibility = want
         if (back.alpha != alpha) back.alpha = alpha
+        return want == View.VISIBLE
     }
 
     private fun photoOf(header: FrameLayout): ImageView? {
@@ -183,8 +244,8 @@ internal object InfoPages {
         return photo
     }
 
-    /** A small, blurred, dimmed copy of the photo, faded out at its bottom edge; null when the bitmap is unreadable. */
-    private fun build(photo: Bitmap, aspect: Float): Bitmap? = runCatching {
+    /** A small, blurred copy of the photo under [film], faded out at its bottom edge; null when the bitmap is unreadable. */
+    private fun build(photo: Bitmap, aspect: Float, film: Int): Bitmap? = runCatching {
         // A hardware bitmap cannot be read or drawn into a software canvas, so it is copied first.
         val readable = if (photo.config == Bitmap.Config.HARDWARE) photo.copy(Bitmap.Config.ARGB_8888, false) else photo
         if (readable == null) return@runCatching null
@@ -206,7 +267,7 @@ internal object InfoPages {
         val soft = BitmapBlur.boxBlur(crop, BLUR_RADIUS, BLUR_PASSES)
         crop.recycle()
         val canvas = Canvas(soft)
-        canvas.drawColor(DIM)
+        canvas.drawColor(film)
         // Full for the upper half, then out to nothing at the bottom edge, where the glass card takes over.
         val fade = Paint().apply {
             shader = LinearGradient(

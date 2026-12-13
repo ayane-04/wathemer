@@ -1,7 +1,9 @@
 // The Calls and Communities lists' own background: tile glass and flat panels, drawn inside the list's node so the overscroll stretch carries them.
 package com.wathemer.app.hooks.screens
 
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Matrix
@@ -27,6 +29,7 @@ import com.wathemer.app.hooks.glass.CARD_CONTENT_PAD_DP
 import com.wathemer.app.hooks.glass.CARD_RADIUS_DP
 import com.wathemer.app.hooks.glass.DEPTH_RATIO
 import com.wathemer.app.hooks.glass.DISPLACE_DP
+import com.wathemer.app.hooks.glass.LIST_CARDS
 import com.wathemer.app.hooks.glass.PageCard
 import com.wathemer.app.hooks.glass.bubbleBackdrop
 import com.wathemer.app.hooks.glass.bubbleDimOf
@@ -50,6 +53,8 @@ internal class CallsBackdrop(
     val tilesOn: Boolean,
     shelfOn: Boolean,
     missedOn: Boolean,
+    /** Without glass the list's own fill stays, drawn first, since no card stands in for it. */
+    private val keepsBase: Boolean = false,
 ) : Drawable() {
 
     /** The page card these tiles stand in for; it stops drawing once a tile has painted. */
@@ -57,6 +62,9 @@ internal class CallsBackdrop(
 
     /** The page's state; a stand down clears its sections flag, so the card hugs its content again. */
     var page: PageCard? = null
+
+    /** The background this one replaced, kept only with [keepsBase]. */
+    private var base: Drawable? = null
 
     private val density = list.resources.displayMetrics.density
     private val params: GlassParams? = if (tilesOn) tileParams() else null
@@ -113,6 +121,7 @@ internal class CallsBackdrop(
     }
 
     fun install() {
+        if (keepsBase) takeBase()
         list.background = this
         list.addOnAttachStateChangeListener(attach)
         if (list.isAttachedToWindow) arm()
@@ -130,6 +139,15 @@ internal class CallsBackdrop(
         armed = false
         // The observer belongs to the window; a listener left behind would keep this list alive.
         list.viewTreeObserver.removeOnPreDrawListener(preDraw)
+    }
+
+    /** The list's current fill becomes the one drawn first; mutated, since a tint passed on to it must not reach other holders of its state. */
+    private fun takeBase() {
+        val b = list.background
+        if (b === this) return
+        val m = b?.mutate()
+        base = m
+        if (m != null && !bounds.isEmpty) m.bounds = bounds
     }
 
     private fun tileParams(): GlassParams = GlassParams(density).apply {
@@ -167,6 +185,8 @@ internal class CallsBackdrop(
             }
             reseats++
             seated = 0
+            // The newcomer is the fill WhatsApp or a colour pass wants now, so it goes under the tiles.
+            if (keepsBase) takeBase()
             list.background = this
         } else if (reseats > 0 && ++seated >= HELD_FRAMES) {
             reseats = 0
@@ -265,17 +285,21 @@ internal class CallsBackdrop(
     /** A list on screen with no tile for a few frames shows the card again, as with an empty call log. */
     private fun releaseCard() {
         val g = card?.get() ?: return
-        if (g.params.enabled) return
+        // Cards behind lists off holds the card for good.
+        if (g.params.enabled || !LIST_CARDS) return
         g.params.enabled = true
         g.invalidate()
     }
 
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
+        base?.bounds = bounds
         if (tilesOn) markWallpaperGeometryDirty()
     }
 
     override fun draw(canvas: Canvas) {
+        val b = base
+        if (b != null) drawPart { b.draw(canvas) }
         drawPart { drawTiles(canvas) }
         val s = shelf
         if (s != null) drawPart { drawFlat(canvas, s) }
@@ -357,10 +381,30 @@ internal class CallsBackdrop(
         }
     }
 
-    // A restyle may tint or filter the background; this one draws its own colours.
-    override fun setAlpha(alpha: Int) = Unit
+    // A restyle may tint or filter the background; this one draws its own colours, and only a fill kept under it takes the restyle.
+    override fun setAlpha(alpha: Int) {
+        val b = base ?: return
+        b.alpha = alpha
+        invalidateSelf()
+    }
 
-    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        val b = base ?: return
+        b.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    override fun setTintList(tint: ColorStateList?) {
+        val b = base ?: return
+        b.setTintList(tint)
+        invalidateSelf()
+    }
+
+    override fun setTintBlendMode(blendMode: BlendMode?) {
+        val b = base ?: return
+        b.setTintBlendMode(blendMode)
+        invalidateSelf()
+    }
 
     @Deprecated("Deprecated in Drawable", ReplaceWith("PixelFormat.TRANSLUCENT"))
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
@@ -411,6 +455,19 @@ internal object CallsSeat {
             card.sections = tilesOn
         } catch (t: Throwable) {
             HookLog.fail(if (calls) "screens/calls/backdrop" else "screens/communities/cards", t)
+        }
+    }
+
+    /** Glass off: the missed-call tiles go on the Calls list itself as it attaches, over the list's own fill, with no card to stand in for. */
+    fun seatPlain(v: View) {
+        val list = v as? ViewGroup ?: return
+        if (list.getTag(seatTag) != null) return
+        try {
+            val backdrop = CallsBackdrop(list, calls = true, tilesOn = false, shelfOn = false, missedOn = true, keepsBase = true)
+            backdrop.install()
+            list.setTag(seatTag, backdrop)
+        } catch (t: Throwable) {
+            HookLog.fail("screens/calls/backdrop", t)
         }
     }
 }

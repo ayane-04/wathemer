@@ -38,6 +38,10 @@ object ModulePrefs {
     fun glassDrawsBubbles(p: SharedPreferences): Boolean =
         p.getBoolean(Prefs.KEY_GLASS_ENABLED, false) && p.getBoolean(Prefs.KEY_GLASS_BUBBLES, GlassDefaults.GLASS_BUBBLES)
 
+    /** Glass draws the bubbles and the user's bubble colours tint it; the glass and the text hooks both ask this. */
+    fun glassTintsBubbles(p: SharedPreferences): Boolean =
+        glassDrawsBubbles(p) && p.getBoolean(Prefs.KEY_GLASS_BUBBLE_TINT, GlassDefaults.BUBBLE_TINT)
+
     /** The media frame owns the photo, video, album, map and document corners: glass bubbles with no bubble shape pack on either side. */
     fun mediaFrameOwns(p: SharedPreferences): Boolean =
         glassDrawsBubbles(p) && p.getInt(Prefs.BUBBLE_STYLE_INCOMING, 0) == 0 && p.getInt(Prefs.BUBBLE_STYLE_OUTGOING, 0) == 0

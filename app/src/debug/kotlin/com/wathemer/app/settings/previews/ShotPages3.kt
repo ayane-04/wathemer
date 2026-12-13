@@ -68,6 +68,7 @@ import com.wathemer.app.settings.tonal.LocalPageHost
 import com.wathemer.app.settings.tonal.TonalColors
 import com.wathemer.app.settings.tonal.TonalDialog
 import com.wathemer.app.settings.tonal.TonalDialogSurface
+import com.wathemer.app.store.StoreEmoji
 import com.wathemer.app.store.StoreIndex
 import com.wathemer.app.store.StoreItem
 import com.wathemer.app.store.StorePack
@@ -159,6 +160,18 @@ fun Shot00_GlassIosOff() = PreviewHost(GlassStack) {
 fun Shot00_GlassImmersiveOn() = PreviewHost(GlassStack) {
     val host = LocalPageHost.current
     remember { host.prefs.glassImmersiveNav = true }
+    LiquidGlassPage()
+}
+
+// Cards behind lists off: Immersive Navbar, stored on, greys out, keeps its check and gets its note.
+@Preview(name = "00 glass cards off", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_GlassCardsOff() = PreviewHost(GlassStack) {
+    val host = LocalPageHost.current
+    remember {
+        host.prefs.glassTabCards = false
+        host.prefs.glassImmersiveNav = true
+    }
     LiquidGlassPage()
 }
 
@@ -1133,6 +1146,7 @@ private fun indexWith(item: StoreItem): StoreIndex {
         is StoreTheme -> base.copy(themes = base.themes.swapIn(item))
         is StorePack -> base.copy(packs = base.packs.swapIn(item))
         is StoreWallpaper -> base.copy(wallpapers = base.wallpapers.swapIn(item))
+        is StoreEmoji -> base.copy(emojis = base.emojis.swapIn(item))
     }
 }
 

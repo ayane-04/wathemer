@@ -46,15 +46,16 @@ class DeobfuscatorCache {
         }
     }
 
-    fun save(app: Application) {
+    fun save(app: Application, now: Boolean = false) {
         try {
             val sp = app.getSharedPreferences(SP_FILE, Context.MODE_PRIVATE)
             val json = JSONObject()
             for ((k, v) in data) json.put(k, v)
-            sp.edit()
+            val edit = sp.edit()
                 .putString(KEY_WA_VERSION, waVersion)
                 .putString(KEY_CACHE_BLOB, json.toString())
-                .apply()
+            // A write that must outlive a crash right after it is on disk before this returns.
+            if (now) edit.commit() else edit.apply()
         } catch (t: Throwable) {
             XposedBridge.log("$TAG: save failed: ${t.message}")
         }

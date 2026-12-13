@@ -61,6 +61,7 @@ import com.wathemer.app.settings.preview.SingleBubblePreview
 import com.wathemer.app.settings.preview.ThemeSnapshot
 import com.wathemer.app.settings.preview.TickStylePreview
 import com.wathemer.app.settings.preview.TickThumb
+import com.wathemer.app.settings.preview.fillOf
 import com.wathemer.app.settings.preview.updateBubbleStyleIncoming
 import com.wathemer.app.settings.preview.updateBubbleStyleOutgoing
 import com.wathemer.app.settings.preview.updateTickStyle
@@ -78,6 +79,7 @@ import com.wathemer.app.settings.tonal.TonalPage
 import com.wathemer.app.settings.tonal.TonalType
 import com.wathemer.app.settings.tonal.actionRow
 import com.wathemer.app.settings.tonal.radioRow
+import com.wathemer.app.util.FillGradient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -111,7 +113,12 @@ fun ChatBubbleShapesPage(openAtSelection: Boolean = true) {
             Column(verticalArrangement = Arrangement.spacedBy(TonalDims.BlockGap)) {
                 PreviewCard(TonalDims.PreviewPicker, TonalColors.PreviewBg, TonalDims.PreviewPicker) {
                     val snap = snapshot.value
-                    SingleBubblePreview(isOutgoing = outgoing, style = styleOf(snap, outgoing), tint = Color(tintOf(snap, outgoing)))
+                    SingleBubblePreview(
+                        isOutgoing = outgoing,
+                        style = styleOf(snap, outgoing),
+                        tint = Color(tintOf(snap, outgoing)),
+                        gradient = fillOf(snap, outgoing),
+                    )
                 }
                 SideSwitch(Sides, if (outgoing) 1 else 0) { outgoing = it == 1 }
             }
@@ -128,6 +135,10 @@ private fun tintOf(snap: ThemeSnapshot, outgoing: Boolean): Int = if (outgoing) 
 } else {
     snap.bubbleLeftBg.let { if (it != 0) it else BubbleStyles.STOCK_DARK_INCOMING }
 }
+
+/** The gradient of the side's bubble colour, when it has one. */
+private fun fillOf(snap: ThemeSnapshot, outgoing: Boolean): FillGradient? =
+    if (outgoing) snap.fillOf(Prefs.BUBBLE_RIGHT_BG, snap.bubbleRightBg) else snap.fillOf(Prefs.BUBBLE_LEFT_BG, snap.bubbleLeftBg)
 
 /** What a choice does depends on the pack's kind and the glass switches, so one line says which. */
 private fun glassNote(prefs: Prefs): String? {
@@ -156,7 +167,11 @@ private fun BubbleCell(index: Int, outgoing: Boolean, snapshot: MutableState<The
             if (outgoing) snapshot.updateBubbleStyleOutgoing(prefs, index) else snapshot.updateBubbleStyleIncoming(prefs, index)
         },
     ) {
-        if (index == 0) Text("Stock", style = StockWord) else BubbleThumb(style = index, isOutgoing = outgoing, tint = Color(tintOf(snap, outgoing)), modifier = ThumbBox)
+        if (index == 0) {
+            Text("Stock", style = StockWord)
+        } else {
+            BubbleThumb(style = index, isOutgoing = outgoing, tint = Color(tintOf(snap, outgoing)), modifier = ThumbBox, gradient = fillOf(snap, outgoing))
+        }
     }
 }
 

@@ -35,6 +35,10 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
     /** Fills the list with every visible bubble's rect, in screen pixels. */
     var collect: ((RectList) -> Unit)? = null
 
+    /** A side's own colour, asked per bubble with its flag; null, or a null answer, keeps [tint]. */
+    var colourOf: BubbleColourOf? = null
+    private val axisBuf = FloatArray(4)
+
     /** Fired when the host resizes, the cheapest signal that the backdrop mapping went stale. */
     var onGeometryChanged: (() -> Unit)? = null
 
@@ -175,6 +179,13 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
         val oy = if (originFromPreDraw) shownAt[1] else at[1]
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
+        val colours = colourOf
+        // A screen-fixed gradient spans the list's content box, in the screen pixels each bubble is placed by.
+        val padL = host.paddingLeft
+        val padT = host.paddingTop
+        val boxW = w - padL - host.paddingRight
+        val boxH = h - padT - host.paddingBottom
+        val padded = boxW >= 1f && boxH >= 1f
         for (i in 0 until shown.size) {
             val s = shown[i]
             local.set(s.left - ox, s.top - oy, s.right - ox, s.bottom - oy)
@@ -190,12 +201,21 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
                 radiiBuf[3] = rr
                 radii = radiiBuf
             }
+            val sx = if (originFromPreDraw) local.left + at[0] else s.left
+            val sy = if (originFromPreDraw) local.top + at[1] else s.top
+            val col = colours?.of(flag)
+            val axis = when {
+                col == null || !col.gradient -> null
+                !col.screen -> col.axisInto(axisBuf, sx, sy, local.width(), local.height())
+                padded -> col.axisInto(axisBuf, (at[0] + padL).toFloat(), (at[1] + padT).toFloat(), boxW, boxH)
+                else -> col.axisInto(axisBuf, at[0].toFloat(), at[1].toFloat(), w, h)
+            }
             // Guarded: an escape here takes WhatsApp's whole draw traversal down.
             runCatching {
                 painter.paint(
-                    canvas, local, params, t, bmp, place,
-                    screenX = if (originFromPreDraw) local.left + at[0] else s.left,
-                    screenY = if (originFromPreDraw) local.top + at[1] else s.top,
+                    canvas, local, params, col?.from ?: t, bmp, place,
+                    screenX = sx,
+                    screenY = sy,
                     dim = d, rimColor = rimColor, rimWidth = rimWidth,
                     fadeLineScreenY = fadeLineScreenY, fadeLen = fadeLen,
                     radii = radii,
@@ -204,7 +224,10 @@ class GlassBubbleBackground(private val host: View) : Drawable() {
                     sharpDim = if (rec != null && rec.bubbleDimFolded) rec.dimAlpha / 255f else 0f,
                     mask = shown.refAt(i) as? MaskRef,
                     rec = rec,
+                    iosTint = col?.from ?: 0,
                     fx = fx,
+                    tint2 = col?.to ?: 0,
+                    tintAxis = axis,
                 )
             }.onFailure {
                 if (!loggedThrow) {

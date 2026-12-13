@@ -15,6 +15,8 @@ internal class GlassArtBubble(
     private val rowProvider: () -> View?,
     /** True for a row that shows no bubble. */
     private val bubbleless: (View) -> Boolean,
+    /** Told of each row it draws on, where it is the row's own bubble. */
+    private val drawnOn: ((View) -> Unit)? = null,
 ) : DrawableWrapper(art) {
 
     private var host: WeakReference<View>? = null
@@ -23,6 +25,7 @@ internal class GlassArtBubble(
     override fun draw(canvas: Canvas) {
         val row = rowProvider()
         if (row != null) {
+            drawnOn?.invoke(row)
             if (host?.get() !== row) {
                 host = WeakReference(row)
                 // Inside WhatsApp's draw pass, where a throw takes the traversal down; a failed test draws the art.

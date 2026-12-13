@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wathemer.app.R
 import com.wathemer.app.settings.components.BitmapIcon
+import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.TickStyles
 
 @Composable
@@ -52,7 +53,7 @@ fun WaHomePreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .background(Color(tokens.statusBarBg)),
+                    .fillBackground(tokens.fills[Prefs.OVR_STATUS_BAR_BG], Color(tokens.statusBarBg)),
             )
         }
 
@@ -62,7 +63,7 @@ fun WaHomePreview(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(focus.alphaFor(HomeFocus.Header))
-                .background(Color(tokens.toolbarBg))
+                .fillBackground(tokens.fills[Prefs.OVR_TOOLBAR_BG], Color(tokens.toolbarBg))
                 .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -93,13 +94,13 @@ fun WaHomePreview(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(focus.alphaFor(HomeFocus.Search))
-                .background(Color(tokens.searchBarBg))
+                .fillBackground(tokens.fills[Prefs.OVR_SEARCH_BAR_BG], Color(tokens.searchBarBg))
                 .padding(horizontal = 10.dp, vertical = 5.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(tokens.searchInnerBg), RoundedCornerShape(50))
+                    .fillBackground(tokens.fills[Prefs.OVR_SEARCH_INNER_BG], Color(tokens.searchInnerBg), RoundedCornerShape(50))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -128,7 +129,7 @@ fun WaHomePreview(
             ) {
                 // The Meta AI button: a circle with its ring glyph.
                 Box(
-                    modifier = Modifier.size(28.dp).background(Color(tokens.miniFabBg), CircleShape),
+                    modifier = Modifier.size(28.dp).fillBackground(tokens.fills[Prefs.OVR_MINI_FAB_BG], Color(tokens.miniFabBg), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     MetaRingGlyph(Color(tokens.miniFabLabel))
@@ -136,7 +137,7 @@ fun WaHomePreview(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .background(Color(tokens.fabBg), RoundedCornerShape(11.dp)),
+                        .fillBackground(tokens.fills[Prefs.OVR_FAB_BG], Color(tokens.fabBg), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     NewChatGlyph(Color(tokens.fabIcon))
@@ -153,7 +154,7 @@ fun WaHomePreview(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(focus.alphaFor(HomeFocus.TabBar))
-                .background(Color(tokens.navbarBg))
+                .fillBackground(tokens.fills[Prefs.OVR_NAVBAR_BG], Color(tokens.navbarBg))
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
@@ -200,7 +201,7 @@ private fun NavTab(
             Box(
                 modifier = Modifier
                     .let {
-                        if (active) it.background(Color(tokens.tabActivePill), RoundedCornerShape(50))
+                        if (active) it.fillBackground(tokens.fills[Prefs.OVR_TAB_ACTIVE_PILL], Color(tokens.tabActivePill), RoundedCornerShape(50))
                         else it
                     }
                     .padding(horizontal = if (active) 14.dp else 0.dp, vertical = if (active) 4.dp else 0.dp),
@@ -213,7 +214,7 @@ private fun NavTab(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(start = 18.dp)
-                        .background(Color(tokens.unreadAccent), CircleShape)
+                        .fillBackground(tokens.fills[Prefs.KEY_UNREAD_ACCENT], Color(tokens.unreadAccent), CircleShape)
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -236,7 +237,7 @@ private fun ChatListRow(tokens: Tokens, name: String, preview: String, time: Str
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(tokens.chatlistBg))
+            .fillBackground(tokens.fills[Prefs.OVR_CHATLIST_BG], Color(tokens.chatlistBg))
             .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -263,7 +264,7 @@ private fun ChatListRow(tokens: Tokens, name: String, preview: String, time: Str
             Text(time, color = Color(tokens.rowTimestamp).copy(alpha = if (unread > 0) 1f else 0.75f), fontSize = 9.sp)
             if (unread > 0) {
                 Box(
-                    modifier = Modifier.background(Color(tokens.unreadAccent), CircleShape).padding(horizontal = 5.dp, vertical = 1.dp),
+                    modifier = Modifier.fillBackground(tokens.fills[Prefs.KEY_UNREAD_ACCENT], Color(tokens.unreadAccent), CircleShape).padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text("$unread", color = Color(tokens.unreadCountText), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }

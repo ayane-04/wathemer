@@ -1,4 +1,4 @@
-// The home tabs in the order chosen under Liquid Glass, or iOS's under New Glass Style; the bar and the pages follow the list.
+// The home tabs in the order chosen on the Tab order page, or iOS's under New Glass Style; the bar and the pages follow the list.
 package com.wathemer.app.hooks.glass
 
 import android.app.Application

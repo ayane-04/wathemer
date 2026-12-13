@@ -1,4 +1,4 @@
-// The Liquid Glass pages: the page with its switches, and Surface, Edges, Effects and Advanced; Tab order has its own file.
+// The Liquid Glass pages: the page with its switches, and Surface, Edges, Effects and Advanced.
 package com.wathemer.app.settings.pages
 
 import androidx.compose.runtime.Composable
@@ -32,7 +32,9 @@ fun LiquidGlassPage() {
     val enabled = rememberPref({ prefs.glassEnabled }, { prefs.glassEnabled = it })
     val iosStyle = rememberPref({ prefs.glassIosStyle }, { prefs.glassIosStyle = it })
     val immersiveNav = rememberPref({ prefs.glassImmersiveNav }, { prefs.glassImmersiveNav = it })
-    val menu = remember { listOf(MenuAction("Restore recommended values") { restoreGlassDefaults(prefs, iosStyle, immersiveNav) }) }
+    val bubbleTint = rememberPref({ prefs.glassBubbleTint }, { prefs.glassBubbleTint = it })
+    val tabCards = rememberPref({ prefs.glassTabCards }, { prefs.glassTabCards = it })
+    val menu = remember { listOf(MenuAction("Restore recommended values") { restoreGlassDefaults(prefs, iosStyle, immersiveNav, bubbleTint, tabCards) }) }
     TonalPage(Screen.LiquidGlass, menu = menu, dimmed = !enabled.value) {
         mainSwitch(Setting.GLASS_ENABLE) {
             MainSwitchBar(Setting.GLASS_ENABLE, if (wallpaperReady) null else "Needs a wallpaper", enabled.value) { want ->
@@ -60,22 +62,36 @@ fun LiquidGlassPage() {
                     iosStyle.set(want)
                 },
             )
-            switchRow(Setting.GLASS_IMMERSIVE_NAVBAR, checked = { immersiveNav.value }, onCheckedChange = { immersiveNav.set(it) })
+            switchRow(Setting.GLASS_CARDS_BEHIND_LISTS, checked = { tabCards.value }, onCheckedChange = { tabCards.set(it) })
+            // It runs the cards under the bar, so it greys out while they are off.
+            switchRow(Setting.GLASS_IMMERSIVE_NAVBAR, checked = { immersiveNav.value }, onCheckedChange = { immersiveNav.set(it) }, enabled = { tabCards.value })
         }
+        note("tabCards") { if (!tabCards.value) NoteRow("Immersive Navbar needs Cards behind lists.") }
+        group {
+            // Acts only while glass draws the bubbles, so it greys out otherwise and keeps its stored choice.
+            switchRow(
+                Setting.GLASS_BUBBLE_TINT,
+                checked = { bubbleTint.value },
+                onCheckedChange = { bubbleTint.set(it) },
+                enabled = { prefs.glassBubbles },
+            )
+        }
+        note("bubbleTint") { if (!prefs.glassBubbles) NoteRow("Needs Glass for bubbles to be on.") }
         group {
             pageRow(Screen.GlassSurface)
             pageRow(Screen.GlassEdges, dimmed = { iosStyle.value && EdgesKeys.all { it in Prefs.NEW_STYLE_IGNORED } })
         }
         group {
             pageRow(Screen.GlassEffects, compact = true, glyph = false)
-            pageRow(Screen.GlassTabOrder, summary = { tabOrderSummary(prefs, iosStyle.value) }, compact = true, glyph = false)
-            pageRow(Screen.GlassScreens, summary = { changesInScreens(prefs) ?: Screen.GlassScreens.summary }, compact = true, glyph = false)
             pageRow(Screen.GlassAdvanced, state = { AdvancedCount }, compact = true, glyph = false)
         }
         // Warning only: tokens still save, glass-owned surfaces ignore them.
-        note("last") { NoteRow("Your colours don't apply to glass surfaces.") }
+        note("last") { NoteRow(GLASS_COLOURS_NOTE) }
     }
 }
+
+/** The line at the foot of the page; bubbles are the one glass surface a colour tints. */
+internal const val GLASS_COLOURS_NOTE = "Your colours don't apply to glass surfaces, except bubbles while \"$BubbleTintLabel\" is on."
 
 /** The Edges page's controls, so its row fades only while New Glass Style ignores every one of them. */
 private val EdgesKeys = listOf(
@@ -92,7 +108,7 @@ private fun greyed(prefs: Prefs, key: String): Boolean = prefs.glassIosStyle && 
 // Counted from the registry, so a control added there cannot leave this number behind.
 private val AdvancedCount = Setting.entries.count { it.screen == Screen.GlassAdvanced }.toString()
 
-internal fun restoreGlassDefaults(prefs: Prefs, iosStyle: PrefValue<Boolean>, immersiveNav: PrefValue<Boolean>) {
+internal fun restoreGlassDefaults(prefs: Prefs, iosStyle: PrefValue<Boolean>, immersiveNav: PrefValue<Boolean>, bubbleTint: PrefValue<Boolean>, tabCards: PrefValue<Boolean>) {
     // Through GlassDefaults, or this action and the shipped values drift apart.
     prefs.glassBlur = GlassDefaults.BLUR
     prefs.glassTint = GlassDefaults.TINT
@@ -113,8 +129,10 @@ internal fun restoreGlassDefaults(prefs: Prefs, iosStyle: PrefValue<Boolean>, im
     prefs.glassEdgeClarity = GlassDefaults.EDGE_CLARITY
     prefs.glassLiveClarity = GlassDefaults.LIVE_CLARITY
     prefs.glassNavDroplet = GlassDefaults.NAV_DROPLET
+    tabCards.set(GlassDefaults.LIST_CARDS)
     immersiveNav.set(GlassDefaults.IMMERSIVE_NAV)
     iosStyle.set(GlassDefaults.IOS_STYLE)
+    bubbleTint.set(GlassDefaults.BUBBLE_TINT)
     prefs.glassAssemble = GlassDefaults.ASSEMBLE
     prefs.glassOneBlur = GlassDefaults.ONE_BLUR
     prefs.glassSmallOptics = GlassDefaults.SMALL_OPTICS

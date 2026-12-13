@@ -424,6 +424,8 @@ internal fun chatSnapshot(
             wallpaperStamp = base.wallpaperStamp + entry.stamp + 1L,
             wallpaperDim = dim.coerceIn(0, 100),
             wallpaperBlur = blur.coerceIn(0, 150),
+            // The chat's own picture, which Only enable for homescreen never keeps out.
+            wallpaperHomeOnly = false,
         )
     }
     return snap

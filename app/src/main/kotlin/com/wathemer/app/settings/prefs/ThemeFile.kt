@@ -4,6 +4,7 @@ package com.wathemer.app.settings.prefs
 
 import android.graphics.BitmapFactory
 import android.util.Log
+import com.wathemer.app.util.FillGradient
 import com.wathemer.app.util.HexColor
 import com.wathemer.app.util.IconPacks
 import java.io.ByteArrayOutputStream
@@ -32,6 +33,8 @@ data class ThemeDoc(
     val ticks: ThemeTicks? = null,
     val store: ThemeStoreRef? = null,
     val icons: ThemeIcons? = null,
+    /** Each fill's gradient past its first colour; applying [colors] clears every gradient this leaves out, so null there means solid fills. */
+    val gradients: Map<String, ThemeGradient>? = null,
 )
 
 /** [hasImage] says whether wallpaper.png is in the archive; without it there is nothing to point the store at. */
@@ -70,6 +73,8 @@ data class ThemeGlass(
     val immersiveNav: Boolean = GlassDefaults.IMMERSIVE_NAV,
     val iosStyle: Boolean = GlassDefaults.IOS_STYLE,
     val glassBubbles: Boolean = GlassDefaults.GLASS_BUBBLES,
+    val bubbleTint: Boolean = GlassDefaults.BUBBLE_TINT,
+    val tabCards: Boolean = GlassDefaults.LIST_CARDS,
     /** Whether Liquid Glass is on; null in a file from before themes carried it, which leaves the switch alone. */
     val enabled: Boolean? = null,
 )
@@ -79,6 +84,9 @@ data class ThemeBubbles(val incoming: String?, val outgoing: String?)
 
 /** The tick style travels as its asset prefix, never the index, for the same reason. */
 data class ThemeTicks(val style: String?)
+
+/** A fill's second colour, direction and mode as the FillGradient values; the first colour is the fill's own in [ThemeDoc.colors]. */
+data class ThemeGradient(val to: Int, val dir: Int = FillGradient.DIR_DOWN, val mode: Int = FillGradient.MODE_INSIDE)
 
 /** The icon pack a theme names, blank for WhatsApp's own icons; applied when this phone has imported it. */
 data class ThemeIcons(val pack: String)
@@ -309,6 +317,16 @@ object ThemeFile {
             for ((k, v) in colors) o.put(k, HexColor.toHex(v))
             root.put("colors", o)
         }
+        // Its own section beside the colours, so an older reader skips it and shows each fill's first colour.
+        doc.gradients?.takeIf { it.isNotEmpty() }?.let { gradients ->
+            val o = JSONObject()
+            for ((k, g) in gradients) {
+                val e = JSONObject().put("to", HexColor.toHex(g.to)).put("dir", g.dir)
+                if (k in FillGradient.BUBBLE_KEYS) e.put("mode", g.mode)
+                o.put(k, e)
+            }
+            root.put("gradients", o)
+        }
         doc.wallpaper?.let { w ->
             root.put(
                 "wallpaper",
@@ -384,7 +402,9 @@ object ThemeFile {
                     .put("brightCap", g.brightCap)
                     .put("immersiveNav", g.immersiveNav)
                     .put("iosStyle", g.iosStyle)
-                    .put("glassBubbles", g.glassBubbles),
+                    .put("glassBubbles", g.glassBubbles)
+                    .put("bubbleTint", g.bubbleTint)
+                    .put("tabCards", g.tabCards),
             )
         }
         return root.toString(2)
@@ -404,6 +424,30 @@ object ThemeFile {
             if (unknown > 0) problems += "Skipped $unknown colour setting(s) this version doesn't have."
             if (unreadable > 0) problems += "Skipped $unreadable colour value(s) that couldn't be read."
             out
+        }
+
+        // One with no first colour in the colours section, or a second colour of 0 (solid in the store), is dropped without a word.
+        val gradients = root.optJSONObject("gradients")?.let { o ->
+            val out = LinkedHashMap<String, ThemeGradient>()
+            var unknown = 0
+            var unreadable = 0
+            for (key in o.keys()) {
+                if (key !in FillGradient.FILL_KEYS) { unknown++; continue }
+                val g = o.optJSONObject(key)
+                val to = parseArgb(g?.opt("to") as? String)
+                if (g == null || to == null) { unreadable++; continue }
+                if (to == 0 || (colors?.get(key) ?: 0) == 0) continue
+                val dir = g.optInt("dir", FillGradient.DIR_DOWN)
+                val mode = if (key in FillGradient.BUBBLE_KEYS) g.optInt("mode", FillGradient.MODE_INSIDE) else FillGradient.MODE_INSIDE
+                out[key] = ThemeGradient(
+                    to = to,
+                    dir = dir.takeIf { it in FillGradient.DIR_DOWN..FillGradient.DIR_DOWN_LEFT } ?: FillGradient.DIR_DOWN,
+                    mode = if (mode == FillGradient.MODE_SCREEN) mode else FillGradient.MODE_INSIDE,
+                )
+            }
+            if (unknown > 0) problems += "Skipped $unknown gradient(s) this version doesn't have."
+            if (unreadable > 0) problems += "Skipped $unreadable gradient(s) that couldn't be read."
+            out.takeIf { it.isNotEmpty() }
         }
 
         // Clamped to the ranges Prefs uses; a shared file is not a trusted source of a slider value.
@@ -492,6 +536,8 @@ object ThemeFile {
                 immersiveNav = o.optBoolean("immersiveNav", GlassDefaults.IMMERSIVE_NAV),
                 iosStyle = o.optBoolean("iosStyle", GlassDefaults.IOS_STYLE),
                 glassBubbles = o.optBoolean("glassBubbles", GlassDefaults.GLASS_BUBBLES),
+                bubbleTint = o.optBoolean("bubbleTint", GlassDefaults.BUBBLE_TINT),
+                tabCards = o.optBoolean("tabCards", GlassDefaults.LIST_CARDS),
                 // A real boolean or nothing: junk must leave the switch alone, not turn glass off.
                 enabled = o.opt("enabled") as? Boolean,
             )
@@ -510,6 +556,7 @@ object ThemeFile {
             ticks = ticks,
             store = store,
             icons = icons,
+            gradients = gradients,
         )
     }
 

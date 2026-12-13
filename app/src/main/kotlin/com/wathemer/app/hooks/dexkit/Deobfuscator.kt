@@ -19,6 +19,7 @@ import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.query.matchers.MethodMatcher
+import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.MethodData
 
 private const val TAG = "WaThemer.Deob"
@@ -69,6 +70,21 @@ object Deobfuscator {
     /** Persist the cache; each installer calls this after its own loads. */
     fun saveCache() {
         app?.let { cache.save(it) }
+    }
+
+    /** What [key] holds for this WhatsApp build, read without opening DexKit; null when nothing is saved under it. */
+    @Synchronized
+    fun savedString(application: Application, key: String): String? {
+        ensureCache(application)
+        return cache.getString(key)
+    }
+
+    /** Saves [value] under [key] for this WhatsApp build and writes the cache to disk before returning, so it outlives a crash. */
+    @Synchronized
+    fun saveStringNow(application: Application, key: String, value: String) {
+        ensureCache(application)
+        cache.putString(key, value)
+        cache.save(application, now = true)
     }
 
     /** Release the native dex index after install; nulled so [ensureBridge] can re-open if ever needed. */
@@ -802,5 +818,48 @@ object Deobfuscator {
         return cls.declaredMethods.firstOrNull { m ->
             m.name == parts[1] && m.parameterTypes.size == params.size && m.parameterTypes.map { it.name } == params
         }?.apply { isAccessible = true }
+    }
+
+    // ── One class by a query ──
+
+    private val uniqueClasses = HashMap<String, Class<*>?>()
+
+    /** The single class [query] finds, remembered under [key] per WhatsApp build; null when it finds none or several. Idempotent per key. */
+    @Synchronized
+    fun loadUniqueClass(application: Application, classLoader: ClassLoader, key: String, query: (DexKitBridge) -> List<ClassData>): Class<*>? {
+        if (uniqueClasses.containsKey(key)) return uniqueClasses[key]
+        ensureCache(application)
+        cache.getString(key)?.let { saved ->
+            // Empty: this build was searched and has no single match, so DexKit stays shut.
+            if (saved.isEmpty()) {
+                uniqueClasses[key] = null
+                return null
+            }
+            val c = runCatching { Class.forName(saved, false, classLoader) }.getOrNull()
+            if (c != null) {
+                uniqueClasses[key] = c
+                dlog("$key via cache -> $saved")
+                return c
+            }
+            cache.remove(key)
+        }
+        val bridge = (if (ensureBridge(application)) bridgeOrNull() else null) ?: run {
+            dlog("$key UNRESOLVED; DexKit bridge not open")
+            uniqueClasses[key] = null
+            return null
+        }
+        val hits = runCatching { query(bridge) }.onFailure { dlog("$key query threw: $it") }.getOrNull()
+        val c = hits?.singleOrNull()?.let { h -> runCatching { h.getInstance(classLoader) }.getOrNull() }
+        if (c == null) {
+            dlog("$key UNRESOLVED; " + (hits?.let { "${it.size} hits" } ?: "query threw"))
+            // Remember only a clean miss for the build; a query that threw may pass next launch.
+            if (hits != null && hits.size != 1) cache.putString(key, "")
+            uniqueClasses[key] = null
+            return null
+        }
+        cache.putString(key, c.name)
+        uniqueClasses[key] = c
+        dlog("$key via DexKit -> ${c.name}")
+        return c
     }
 }

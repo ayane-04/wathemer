@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wathemer.app.R
 import com.wathemer.app.settings.components.BitmapIcon
+import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.prefs.TickStyles
+import com.wathemer.app.util.FillGradient
 
 // ── Mock icons ──────────────────────────────────────────────────────────
 // Generated bitmaps tinted at draw time; the dots and stock ticks are drawn on a Canvas.
@@ -105,7 +107,7 @@ fun WaPreview(kind: WaPreviewKind, snapshot: ThemeSnapshot, modifier: Modifier =
 @Composable
 private fun BubblesScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val pal = chatPalette(snap)
-    Box(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
+    FixedFrameBox(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
         Column(
             modifier = Modifier
@@ -136,13 +138,14 @@ private fun BubblesScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
 private fun ChatHeaderScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val pal = chatPalette(snap)
     val hBarBg = snap.chatToolbarBg.toColorOr(snap.homeToolbarBg.toColorOr(pal.surface))
+    val hBarFill = headerFill(snap)
     val hIcons = snap.chatToolbarIcons.toColorOr(snap.homeToolbarIcons.toColorOr(pal.text.copy(alpha = 0.72f)))
     val hTitle = snap.chatHeaderTitle.toColorOr(pal.text)
     val hSubtitle = snap.chatHeaderSubtitle.toColorOr(pal.subtle)
 
     Column(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
-        HeaderRow(pal, hBarBg, hIcons, hTitle, hSubtitle, subtitleText = "online")
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        HeaderRow(pal, hBarBg, hIcons, hTitle, hSubtitle, subtitleText = "online", fill = hBarFill)
+        FixedFrameBox(modifier = Modifier.fillMaxWidth().weight(1f)) {
             ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 14.dp),
@@ -164,13 +167,15 @@ private fun ComposeScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val sendIcon = snap.composeSendIcon.toColorOr(pal.onAccent)
     val iconTint = snap.composeIconTint.toColorOr(pal.subtle)
     val hBarBg = snap.chatToolbarBg.toColorOr(snap.homeToolbarBg.toColorOr(pal.surface))
+    val hBarFill = headerFill(snap)
     val hIcons = snap.chatToolbarIcons.toColorOr(snap.homeToolbarIcons.toColorOr(pal.text.copy(alpha = 0.72f)))
     val hTitle = snap.chatHeaderTitle.toColorOr(pal.text)
-    val hSubtitle = snap.chatHeaderSubtitle.toColorOr(pal.accent)
+    // WhatsApp draws the typing line in the subtitle's own colour, which follows Text, never the accent.
+    val hSubtitle = snap.chatHeaderSubtitle.toColorOr(pal.text)
 
     Column(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
-        HeaderRow(pal, hBarBg, hIcons, hTitle, hSubtitle, subtitleText = "typing…")
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        HeaderRow(pal, hBarBg, hIcons, hTitle, hSubtitle, subtitleText = "typing…", fill = hBarFill)
+        FixedFrameBox(modifier = Modifier.fillMaxWidth().weight(1f)) {
             ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 14.dp),
@@ -188,7 +193,7 @@ private fun ComposeScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .background(barBg, RoundedCornerShape(50))
+                    .fillBackground(snap.fillOf(Prefs.COMPOSE_BAR_BG, snap.composeBarBg), barBg, RoundedCornerShape(50))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -201,7 +206,10 @@ private fun ComposeScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
                 CameraIcon(iconTint)
             }
             Spacer(Modifier.size(6.dp))
-            Box(modifier = Modifier.size(32.dp).background(sendBg, CircleShape), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.size(32.dp).fillBackground(snap.fillOf(Prefs.COMPOSE_SEND_BG, snap.composeSendBg), sendBg, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
                 SendArrow(sendIcon)
             }
         }
@@ -212,7 +220,7 @@ private fun ComposeScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
 @Composable
 private fun QuoteScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val pal = chatPalette(snap)
-    Box(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
+    FixedFrameBox(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 14.dp),
@@ -245,7 +253,7 @@ private fun SelectionScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
 
     Column(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         Row(
-            modifier = Modifier.fillMaxWidth().background(amBg).padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.fillMaxWidth().fillBackground(snap.fillOf(Prefs.OVR_ACTION_MODE_BG, snap.actionModeBg), amBg).padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The back glyph sits on a disc of the ripple colour, the only place that token shows.
@@ -271,7 +279,7 @@ private fun SelectionScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
                 OverflowIcon(amIcons)
             }
         }
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        FixedFrameBox(modifier = Modifier.fillMaxWidth().weight(1f)) {
             ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 14.dp),
@@ -290,7 +298,7 @@ private fun SelectionScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
 @Composable
 private fun MiscScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val pal = chatPalette(snap)
-    Box(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
+    FixedFrameBox(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
         ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp),
@@ -313,7 +321,7 @@ private fun ForwardedIncomingBubble(pal: ChatPalette, body: String, time: String
     Box(
         modifier = Modifier
             .widthIn(min = 90.dp, max = 240.dp)
-            .background(pal.leftBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.leftFill, pal.leftBg, RoundedCornerShape(14.dp))
             .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -333,7 +341,7 @@ private fun CaptionedMediaBubble(pal: ChatPalette, caption: String, time: String
     Box(
         modifier = Modifier
             .widthIn(min = 110.dp, max = 240.dp)
-            .background(pal.rightBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.rightFill, pal.rightBg, RoundedCornerShape(14.dp))
             .padding(3.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -363,7 +371,7 @@ private fun LinkBubble(pal: ChatPalette, prefix: String, url: String, time: Stri
     Box(
         modifier = Modifier
             .widthIn(min = 90.dp, max = 240.dp)
-            .background(pal.leftBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.leftFill, pal.leftBg, RoundedCornerShape(14.dp))
             .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -406,6 +414,8 @@ internal data class ChatPalette(
     val forwardedLabel: Color, val mediaCaption: Color, val linkColor: Color,
     // The receipt style, so the mock draws the same art as the rows.
     val tickStyle: Int,
+    // The gradients of the fills a bubble and its quote take, when they have one.
+    val leftFill: FillGradient? = null, val rightFill: FillGradient? = null, val quoteFill: FillGradient? = null,
 )
 
 @Composable
@@ -438,8 +448,16 @@ private fun chatPalette(snap: ThemeSnapshot): ChatPalette {
         mediaCaption   = snap.mediaCaptionColor.toColorOr(text),
         linkColor      = snap.linkColor.toColorOr(Color(0xFF027EB5)),  // WhatsApp's default link blue
         tickStyle      = snap.tickStyle,
+        leftFill       = snap.fillOf(Prefs.BUBBLE_LEFT_BG, snap.bubbleLeftBg),
+        rightFill      = snap.fillOf(Prefs.BUBBLE_RIGHT_BG, snap.bubbleRightBg),
+        quoteFill      = snap.fillOf(Prefs.QUOTE_BG_COLOR, snap.quoteBgColor),
     )
 }
+
+/** The gradient of the header bar: the chat's own fill, else the home toolbar's it falls back to. */
+private fun headerFill(snap: ThemeSnapshot): FillGradient? =
+    snap.fillOf(Prefs.CHAT_TOOLBAR_BG, snap.chatToolbarBg)
+        ?: if (snap.chatToolbarBg == 0) snap.fillOf(Prefs.OVR_TOOLBAR_BG, snap.homeToolbarBg) else null
 
 internal fun Int.toColorOr(fallback: Color): Color = if (this != 0) Color(this) else fallback
 
@@ -487,7 +505,7 @@ internal fun IncomingBubble(pal: ChatPalette, text: String, time: String) {
     Row(
         modifier = Modifier
             .widthIn(min = 50.dp, max = 240.dp)
-            .background(pal.leftBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.leftFill, pal.leftBg, RoundedCornerShape(14.dp))
             .padding(start = 11.dp, end = 9.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -502,7 +520,7 @@ internal fun OutgoingBubble(pal: ChatPalette, text: String, time: String, tickKi
     Row(
         modifier = Modifier
             .widthIn(min = 50.dp, max = 240.dp)
-            .background(pal.rightBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.rightFill, pal.rightBg, RoundedCornerShape(14.dp))
             .padding(start = 11.dp, end = 9.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -519,14 +537,14 @@ private fun IncomingQuotedBubble(pal: ChatPalette, quoteAuthor: String, quoteTex
     Box(
         modifier = Modifier
             .widthIn(min = 90.dp, max = 250.dp)
-            .background(pal.leftBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.leftFill, pal.leftBg, RoundedCornerShape(14.dp))
             .padding(4.dp),
     ) {
         Column {
             // Quote header: quoteBg wraps the strip, quoteBar draws the stripe and the author, quoteText the quoted line.
             Row(
                 modifier = Modifier
-                    .background(pal.quoteBg, RoundedCornerShape(6.dp))
+                    .fillBackground(pal.quoteFill, pal.quoteBg, RoundedCornerShape(6.dp))
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -549,13 +567,13 @@ private fun OutgoingQuotedBubble(pal: ChatPalette, quoteAuthor: String, quoteTex
     Box(
         modifier = Modifier
             .widthIn(min = 90.dp, max = 250.dp)
-            .background(pal.rightBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.rightFill, pal.rightBg, RoundedCornerShape(14.dp))
             .padding(4.dp),
     ) {
         Column {
             Row(
                 modifier = Modifier
-                    .background(pal.quoteBg, RoundedCornerShape(6.dp))
+                    .fillBackground(pal.quoteFill, pal.quoteBg, RoundedCornerShape(6.dp))
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -581,7 +599,7 @@ private fun OutgoingQuotedBubble(pal: ChatPalette, quoteAuthor: String, quoteTex
 private fun TypingBubble(pal: ChatPalette) {
     Box(
         modifier = Modifier
-            .background(pal.leftBg, RoundedCornerShape(14.dp))
+            .bubbleFill(pal.leftFill, pal.leftBg, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -591,11 +609,11 @@ private fun TypingBubble(pal: ChatPalette) {
 }
 
 @Composable
-private fun HeaderRow(pal: ChatPalette, bg: Color, icons: Color, title: Color, subtitle: Color, subtitleText: String) {
+private fun HeaderRow(pal: ChatPalette, bg: Color, icons: Color, title: Color, subtitle: Color, subtitleText: String, fill: FillGradient? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bg)
+            .fillBackground(fill, bg)
             .padding(start = 6.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -651,6 +669,7 @@ internal fun ThemeSnapshot.toTokens(): Tokens = Tokens(
     // Same pref test the hook makes, in the same order: enabled, then a path set.
     wallpaperOwnsBars = wallpaperEnabled && !wallpaperPath.isNullOrBlank(),
     tickStyle = tickStyle,
+    fills = fills,
 )
 
 /** The emoji and sticker tray under a short chat: tab bar, search, then the grid; each takes its token or the mock's tone. */
@@ -661,7 +680,7 @@ private fun TrayScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
     val header = snap.trayHeaderBg.toColorOr(pal.surface)
     val icons = snap.trayIconTint.toColorOr(pal.text.copy(alpha = 0.7f))
     Column(modifier = modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        FixedFrameBox(modifier = Modifier.fillMaxWidth().weight(1f)) {
             ChatWallpaper(baseColor = pal.bg, doodleColor = pal.text, snap = snap)
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 10.dp),
@@ -671,7 +690,7 @@ private fun TrayScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().background(header).padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().fillBackground(snap.fillOf(Prefs.TRAY_HEADER_BG, snap.trayHeaderBg), header).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -682,7 +701,7 @@ private fun TrayScope(snap: ThemeSnapshot, modifier: Modifier = Modifier) {
             Box(modifier = Modifier.size(11.dp).border(1.5.dp, icons, CircleShape))
         }
         Column(
-            modifier = Modifier.fillMaxWidth().height(96.dp).background(body).padding(10.dp),
+            modifier = Modifier.fillMaxWidth().height(96.dp).fillBackground(snap.fillOf(Prefs.TRAY_BG, snap.trayBg), body).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             repeat(3) {

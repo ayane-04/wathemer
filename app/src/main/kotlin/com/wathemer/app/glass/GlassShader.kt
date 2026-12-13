@@ -497,6 +497,8 @@ object GlassShader {
         uniform shader sharp;            // the wallpaper source itself, placed to the bubble, for the rim
         uniform float detail;            // how much sharp content shows at the very rim; 0 is off
         uniform float sharpDim;          // the window's dim, which the copy carries and the source does not
+        uniform float4 tint2;            // a gradient's second tint, straight rgba
+        uniform float4 tintAxis;         // the gradient's start in surface px and its direction over its length squared; zero is one tint
 
         $LIGHT_UNIFORMS
 
@@ -552,6 +554,12 @@ object GlassShader {
             n = float3(nxy, normalZ(nxy));
 
             $LIGHT_STEPS
+            // A gradient tints each pixel with its own mix of the two, under the same light.
+            if (tintAxis.z != 0.0 || tintAxis.w != 0.0) {
+                float4 tg = mix(tint, tint2, clamp(dot(fragCoord - tintAxis.xy, tintAxis.zw), 0.0, 1.0));
+                rgb = clamp(tg.rgb * tg.a + float3(light), 0.0, 1.0);
+                a   = clamp(tg.a + light + shade, 0.0, 1.0);
+            }
             // Light over transmission, premultiplied source-over; one coverage for everything, applied last.
             float3 crgb = rgb + tr.rgb * (1.0 - a);
             float  ca   = a + tr.a * (1.0 - a);
@@ -974,6 +982,8 @@ object GlassShader {
         uniform float dimAmt;
         uniform float ambient;
         uniform float4 tint;
+        uniform float4 tint2;
+        uniform float4 tintAxis;
         uniform float3 rim;
 
         float sdStamp(float2 p) {
@@ -1058,7 +1068,9 @@ object GlassShader {
             col = mix(col, fillColor, fillOpacity);
             col *= (1.0 - dimAmt);
             col += ambient * (1.0 - 0.6 * preFill);
-            col = clamp(mix(col, tint.rgb, tint.a), 0.0, 1.0);
+            float4 tg = tint;
+            if (tintAxis.z != 0.0 || tintAxis.w != 0.0) tg = mix(tint, tint2, clamp(dot(p - tintAxis.xy, tintAxis.zw), 0.0, 1.0));
+            col = clamp(mix(col, tg.rgb, tg.a), 0.0, 1.0);
             // The hairline: the outer pixels mixed toward white, cut short of the ramp's end.
             float ra = rim.x * clamp(1.0 - depth / max(rim.y, 0.001), 0.0, 1.0) * (1.0 - smoothstep(rim.z - 0.5, rim.z + 0.5, depth));
             col += (float3(1.0) - col) * ra;
@@ -1297,11 +1309,19 @@ object GlassShader {
     /** One curve for every program: 0 is off, and the ceiling falls as the strength rises. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun setCapUniforms(rs: RuntimeShader, strength: Float) {
-        val s = strength.coerceIn(0f, 1f)
-        val ceil = if (s > 0f) CAP_CEIL_STRONG + CAP_CEIL_RANGE * (1f - s) else 0f
+        val ceil = capCeil(strength)
         rs.setFloatUniform("capCeil", ceil)
-        rs.setFloatUniform("capKnee", ceil * CAP_KNEE_SHARE)
+        rs.setFloatUniform("capKnee", capKnee(ceil))
     }
+
+    /** The cap's ceiling at [strength], 0 when off; the bubble ink's estimate reads the same curve. */
+    fun capCeil(strength: Float): Float {
+        val s = strength.coerceIn(0f, 1f)
+        return if (s > 0f) CAP_CEIL_STRONG + CAP_CEIL_RANGE * (1f - s) else 0f
+    }
+
+    /** Where the cap starts easing under [ceil]. */
+    fun capKnee(ceil: Float): Float = ceil * CAP_KNEE_SHARE
 
     /** The iOS transmission at the pass's divisor; dp lengths become pass pixels, [lensScale] thins the bend while a pane assembles, and [light] is the bar's held look. */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)

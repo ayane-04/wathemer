@@ -16,6 +16,9 @@ object IconPackFile {
     const val FORMAT = 1
 
     const val ENTRY_JSON = "pack.json"
+
+    /** pack.json's `size` for a pack whose pictures are sized by the app. */
+    const val SIZE_AUTO = "auto"
     const val ENTRY_PREVIEW = "preview.png"
 
     /** Room for an idle and a selected picture of every slot there is, plus pack.json and the preview. */
@@ -35,8 +38,15 @@ object IconPackFile {
     /** One slot's files: [colour] keeps the picture's own colours, a template takes the theme's tint; [selected] is only read for a slot with a twin. */
     data class Slot(val colour: Boolean, val idle: String, val selected: String?)
 
-    /** [problems] are things the reader coped with; the pack is still usable. */
-    data class Manifest(val id: String, val name: String, val author: String, val slots: Map<String, Slot>, val problems: List<String>)
+    /** [problems] are things the reader coped with; [autoSize] sizes each picture like WhatsApp's own glyph for its slot. */
+    data class Manifest(
+        val id: String,
+        val name: String,
+        val author: String,
+        val slots: Map<String, Slot>,
+        val problems: List<String>,
+        val autoSize: Boolean = false,
+    )
 
     sealed interface Parse {
         data class Ok(val manifest: Manifest) : Parse
@@ -111,7 +121,8 @@ object IconPackFile {
         if (broken > 0) problems += "$broken icon(s) are not described properly and stay WhatsApp's own."
         if (lostSelected > 0) problems += "$lostSelected selected tab picture(s) can't be read; the idle one is used."
         if (lostOn > 0) problems += "$lostOn on picture(s) can't be read, so WhatsApp's own shows in that state."
-        return Parse.Ok(Manifest(id, name, author, slots, problems))
+        val autoSize = (root.opt("size") as? String)?.trim()?.lowercase() == SIZE_AUTO
+        return Parse.Ok(Manifest(id, name, author, slots, problems, autoSize))
     }
 
     sealed interface Open {

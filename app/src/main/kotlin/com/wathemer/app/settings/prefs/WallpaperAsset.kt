@@ -25,12 +25,16 @@ object WallpaperAsset {
 
     fun hasAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
 
-    fun requestAllFilesAccess(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        context.startActivity(intent)
+    /** Opens the phone's all-files access screen for this app, else its list of apps; false when the phone has neither. */
+    fun requestAllFilesAccess(context: Context): Boolean {
+        val own = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+        val list = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        // Some phones lack one screen or both, and a launch with no screen throws.
+        for (intent in listOf(own, list)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(intent) }.onFailure { Log.w(TAG, "no screen for ${intent.action}: $it") }.isSuccess) return true
+        }
+        return false
     }
 
     /** Write the bytes to the public copy and mirror them to the master. [openStream] is called twice, so it must reopen. */

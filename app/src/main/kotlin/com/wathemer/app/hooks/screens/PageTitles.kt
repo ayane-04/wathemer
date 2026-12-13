@@ -1,4 +1,4 @@
-// Large titles on Archived, Locked chats, Starred, Broadcast lists, Events and Scheduled messages, with Back and the actions on two glass pills.
+// Large titles on Archived, Locked chats, Starred, Broadcast lists, Events and Scheduled messages; under glass Back and the actions sit on two glass pills.
 package com.wathemer.app.hooks.screens
 
 import android.app.Activity
@@ -85,9 +85,9 @@ internal object PageTitles {
                 runCatching { dress(a) }.onFailure { HookLog.fail("screens/pageTitles", it) }
             }
         }
-        // The Archived page's explanation line: its id is generic, so the page is picked by its Activity.
+        // The Archived page's explanation line: its id is generic, so the page is picked by its Activity; its notice is glass.
         val titleId = res.waId("title", pkg)
-        if (titleId != 0) ViewThemeDispatcher.onId(titleId) { v -> runCatching { notice(v) }.onFailure { logOnce("archived notice threw: $it") } }
+        if (titleId != 0 && ScreenOpts.glass) ViewThemeDispatcher.onId(titleId) { v -> runCatching { notice(v) }.onFailure { logOnce("archived notice threw: $it") } }
     }
 
     /** From the folder header: a page with a large title has no band and no capsule, as its buttons carry the glass. */
@@ -178,7 +178,8 @@ internal object PageTitles {
         }
         if (title.visibility != want) title.visibility = want
         fit(title, column, bar)
-        if (bar.sig == sig) return
+        // Without glass Back and the actions stay as WhatsApp draws them.
+        if (!ScreenOpts.glass || bar.sig == sig) return
         bar.sig = sig
         syncHeaderButtons(content, toolbar, null, column)
     }

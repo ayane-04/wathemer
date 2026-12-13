@@ -3,12 +3,14 @@ package com.wathemer.app.hooks.screens
 
 import android.app.Application
 import android.graphics.Rect
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.WaIds
+import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.CARD_CONTENT_PAD_DP
 import com.wathemer.app.hooks.glass.CARD_GAP_DP
@@ -17,6 +19,7 @@ import com.wathemer.app.hooks.glass.ChatsPage
 import com.wathemer.app.hooks.glass.IOS_STYLE
 import com.wathemer.app.hooks.glass.TAB_ORDER
 import com.wathemer.app.hooks.glass.activityOf
+import com.wathemer.app.hooks.glass.chatsPageOf
 import com.wathemer.app.hooks.glass.contentRef
 import com.wathemer.app.hooks.glass.headerIdPin
 import com.wathemer.app.hooks.glass.homeHeaderOf
@@ -30,6 +33,7 @@ import com.wathemer.app.hooks.glass.waeStatusStrip
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.util.ScreenOptions
 import com.wathemer.app.util.TabOrder
+import de.robv.android.xposed.XposedHelpers
 import kotlin.math.abs
 
 internal object StatusOnChats {
@@ -44,6 +48,7 @@ internal object StatusOnChats {
     private var mode = ScreenOptions.CHATS_STATUS.default
     private var above = false
     private var failed = false
+    private var barUnread = false
 
     /** The Updates tab's own-status row and its name label, which hold WhatsApp's word for "My status". */
     private var myRowId = 0
@@ -60,6 +65,12 @@ internal object StatusOnChats {
     @Volatile var igStatusSeen = false
         private set
 
+    /** WhatsApp's own strip was seen on a page, forced on by a module: ours adds nothing from then on. */
+    @Volatile private var nativeSeen = false
+
+    /** The status list's id, which WhatsApp's own strip carries; only held where ours would stand down for it. */
+    private var statusListId = 0
+
     fun install(app: Application) {
         val chosen = ScreenOpts.of(ScreenOptions.CHATS_STATUS)
         if (chosen == ScreenOptions.CHATS_STATUS.default) return
@@ -71,6 +82,11 @@ internal object StatusOnChats {
         when (chosen) {
             MODE_WHATSAPP -> StatusNative.install(app)
             MODE_CIRCLES, MODE_CARDS, MODE_STACK -> {
+                // Without glass the home page is found by the plain callers' own ids, so the rows wait for those.
+                if (!ScreenOpts.glass && !ScreensPlainChats.arm(app)) {
+                    HookLog.skip("screens/statusOnChats", "the chats page's ids are missing")
+                    return
+                }
                 if (!StatusFeed.install(app)) {
                     HookLog.skip("screens/statusOnChats", "the status model is unresolved")
                     return
@@ -79,11 +95,20 @@ internal object StatusOnChats {
                 above = ScreenOpts.of(ScreenOptions.CHATS_STATUS_PLACE) == PLACE_ABOVE || ScreenOpts.of(ScreenOptions.LIST_STYLE) == STYLE_TILES
                 myRowId = app.resources.waId("my_status_row_container", app.packageName)
                 nameId = app.resources.waId("contact_name", app.packageName)
+                if (!ScreenOpts.glass) ScreensPlainChats.watchUpdates(app)
             }
             else -> return
         }
         if (chosen == MODE_STACK && ScreenOpts.on(ScreenOptions.TITLE)) {
             HookLog.skip("screens/statusOnChats/stack", "the Compact title sits on the toolbar's line, where the stack has no room")
+        }
+        // WhatsApp's own strip comes in after the page is up, so ours also watches for its list.
+        if (WaeCompat.enabled && chosen != MODE_WHATSAPP) {
+            statusListId = app.resources.waId("status_list", app.packageName)
+            if (statusListId != 0) {
+                ViewThemeDispatcher.onId(statusListId) { v -> guarded { onNativeList(v) } }
+                HookLog.arm("compat/nativeStrip")
+            }
         }
         mode = chosen
         // The coordinator's own attach: the container below it is not attached yet, so a view added to it joins its attach pass.
@@ -134,12 +159,12 @@ internal object StatusOnChats {
     // ── Adding the views ─────────────────────────────────────────────────────────────
 
     private fun onCoordinator(host: ViewGroup) {
-        // Archived reuses this layout without the home header, and takes its own card.
-        if (headerIdPin == 0 || host.rootView?.findViewById<View>(headerIdPin) == null) return
         val container = containerIn(host) ?: return
-        val list = container.findViewById<View>(android.R.id.list) ?: return
-        // The forced gate pads the container by the toolbar's height; the title already clears it, so the page would sit too low.
-        if (mode == MODE_WHATSAPP && container.paddingTop > 0) {
+        // Archived reuses this layout without the home header.
+        val home = if (ScreenOpts.glass) headerIdPin != 0 && host.rootView?.findViewById<View>(headerIdPin) != null else ScreensPlainChats.isHome(host)
+        val list = container.findViewById<View>(android.R.id.list)
+        // The forced gate pads the container by the toolbar's height; the glass title already clears it, so the page would sit too low.
+        if (ScreenOpts.glass && home && list != null && mode == MODE_WHATSAPP && container.paddingTop > 0) {
             container.setPadding(container.paddingLeft, 0, container.paddingRight, container.paddingBottom)
         }
         // WaEnhancer's strip is the slot's owner when it is there; a second one would stack under it.
@@ -148,9 +173,54 @@ internal object StatusOnChats {
             igStatusSeen = true
             return
         }
+        if (!home || list == null) return
+        // WhatsApp's own strip, forced on by a module, holds it the same way.
+        if (statusListId != 0 && (nativeSeen || nativeStripIn(host, container))) {
+            markNative()
+            return
+        }
         when (mode) {
             MODE_STACK -> addStack(host)
             MODE_CIRCLES, MODE_CARDS -> addStrip(container, list)
+        }
+    }
+
+    /** Whether the page holds WhatsApp's own strip: a child of the coordinator other than the container, with the status list inside. */
+    private fun nativeStripIn(host: ViewGroup, container: ViewGroup): Boolean {
+        for (i in 0 until host.childCount) {
+            val c = host.getChildAt(i)
+            if (c === container || c !is ViewGroup) continue
+            if (c.findViewById<View>(statusListId) != null) return true
+        }
+        return false
+    }
+
+    private fun markNative() {
+        if (nativeSeen) return
+        nativeSeen = true
+        HookLog.hit("compat/nativeStrip", "WhatsApp's own strip holds the slot")
+    }
+
+    /** WhatsApp adds its strip once the main looper idles, after ours; ours comes out then, outside the attach pass that reports it. */
+    private fun onNativeList(list: View) {
+        // The Updates tab's cards row carries the same id, with no chats page above it.
+        val host = (if (ScreenOpts.glass) chatsPageOf(list)?.host?.get() else ScreensPlainChats.homePageOf(list)) ?: return
+        var root: View = list
+        while (root.parent !== host) root = root.parent as? View ?: return
+        // A list inside the conversations container is not a strip of WhatsApp's.
+        if (root === containerIn(host)) return
+        markNative()
+        host.post { guarded { removeOurs(host) } }
+    }
+
+    /** The strip and the stack come out; their tags stay set so the coordinator's next attach adds neither again. */
+    private fun removeOurs(host: ViewGroup) {
+        containerIn(host)?.let { c ->
+            for (i in c.childCount - 1 downTo 0) if (c.getChildAt(i) is StatusStripView) c.removeViewAt(i)
+        }
+        (host.getTag(stackTag) as? StatusStackView)?.let { stack ->
+            host.removeView(stack)
+            host.setTag(stackTag, true)
         }
     }
 
@@ -173,7 +243,13 @@ internal object StatusOnChats {
         strip.translationZ = 1f
         val d = container.resources.displayMetrics.density
         container.addView(strip, index, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, strip.heightPx))
-        seat(strip, (CARD_INSET_DP * d).toInt(), (CARD_CONTENT_PAD_DP * d).toInt(), (CARD_GAP_DP * d).toInt())
+        if (ScreenOpts.glass) {
+            seat(strip, (CARD_INSET_DP * d).toInt(), (CARD_CONTENT_PAD_DP * d).toInt(), (CARD_GAP_DP * d).toInt())
+        } else {
+            // Without glass the strip runs full width with no pane.
+            ScreensPlainChats.seatStrip(container, list)
+            HookLog.hit("screens/statusOnChats", "strip seated")
+        }
     }
 
     private fun addStack(host: ViewGroup) {
@@ -262,7 +338,8 @@ internal object StatusOnChats {
     /** WhatsApp's own word for the own status, read off the Updates tab's row once that is up; English until then. */
     fun mineLabel(): String {
         if (myRowId != 0 && nameId != 0) {
-            val row = updatesHostRef?.get()?.findViewById<View>(myRowId)
+            val updates = if (ScreenOpts.glass) updatesHostRef?.get() else ScreensPlainChats.updatesList()
+            val row = updates?.findViewById<View>(myRowId)
             val text = (row?.findViewById<View>(nameId) as? TextView)?.text?.toString()?.trim()
             if (!text.isNullOrEmpty() && text.length <= 32) mineWord = text
         }
@@ -287,16 +364,32 @@ internal object StatusOnChats {
         }
     }
 
-    /** The stack opens the Updates tab: the page index when that page is up, else the tab's place in the bar. */
+    /** The stack opens the Updates tab: the page index when that page is up, else its place among the tabs the bar holds, else its place in the chosen order. */
     fun openUpdatesTab(from: View) {
         guarded {
             val up = updatesHostRef?.get()?.let { pageIndexOf(it) } ?: -1
+            // The bar holds only the tabs WhatsApp shows, in page order, so its answer needs no count and no right-to-left turn.
+            val held = if (up >= 0) -1 else TabOrder.pageOf(barTabIds(), TabOrder.Tab.UPDATES)
             val order = TabOrder.shown(TAB_ORDER, IOS_STYLE)
             val place = order.indexOf(TabOrder.Tab.UPDATES)
             // WhatsApp reverses its tabs for right-to-left, and the order here is left to right.
-            val index = if (up >= 0) up else if (place >= 0 && from.layoutDirection == View.LAYOUT_DIRECTION_RTL) order.size - 1 - place else place
+            val index = if (up >= 0) up else if (held >= 0) held else if (place >= 0 && from.layoutDirection == View.LAYOUT_DIRECTION_RTL) order.size - 1 - place else place
             if (index >= 0) selectTab(index)
         }
+    }
+
+    /** The tab ids of the bottom bar's items in page order, which are the menu's item ids; empty when the bar cannot say. */
+    private fun barTabIds(): List<Int> = runCatching {
+        val bar = navBarRef?.get() ?: return@runCatching emptyList<Int>()
+        val menu = XposedHelpers.callMethod(bar, "getMenu") as Menu
+        List(menu.size()) { menu.getItem(it).itemId }
+    }.getOrElse {
+        // Once: every tap would say the same.
+        if (!barUnread) {
+            barUnread = true
+            HookLog.skip("screens/statusOnChats/bar", "the bar's menu cannot be read ($it), so the chosen order stands in")
+        }
+        emptyList<Int>()
     }
 
     /** Clicks the bottom bar's item at [index] so WhatsApp's own tab change runs; the pager is the fallback when no item answers. */

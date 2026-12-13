@@ -2,6 +2,7 @@ package com.wathemer.app.settings.preview
 
 import androidx.compose.ui.graphics.Color
 import com.wathemer.app.settings.components.luminance
+import com.wathemer.app.util.FillGradient
 
 /** Which home-preview sub-element a detail page highlights; the rest dim via [alphaFor]. */
 enum class HomeFocus {
@@ -89,4 +90,6 @@ data class Tokens(
     val wallpaperOwnsBars: Boolean,
     /** Receipt style for the chat list rows. */
     val tickStyle: Int,
+    /** The gradient of each fill that has one, by pref key; its From is the fill's colour above. */
+    val fills: Map<String, FillGradient> = emptyMap(),
 )

@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
 import com.wathemer.app.settings.nav.NavController
 import com.wathemer.app.settings.nav.Screen
+import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.registry.Setting
 import com.wathemer.app.settings.tonal.SearchHighlight
 import com.wathemer.app.util.ScreenOptions
@@ -142,6 +143,10 @@ fun Shot00_Routed_GlassTabOrder() = RootHost(Screen.GlassTabOrder)
 @Composable
 fun Shot00_Routed_GlassScreens() = RootHost(Screen.GlassScreens)
 
+@Preview(name = "00 routed ScreensRedesign", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Routed_ScreensRedesign() = RootHost(Screen.ScreensRedesign)
+
 @Preview(name = "00 routed ScreensChats", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_Routed_ScreensChats() = RootHost(Screen.ScreensChats)
@@ -217,9 +222,9 @@ private fun ScreensHost(screen: Screen, extra: Map<String, Any> = emptyMap()) = 
 @Composable
 fun Shot00_Changed_GlassScreens() = ScreensHost(Screen.GlassScreens, lastChoices())
 
-@Preview(name = "00 changed LiquidGlass", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Preview(name = "00 changed Root", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
-fun Shot00_Changed_LiquidGlass() = ScreensHost(Screen.LiquidGlass, lastChoices())
+fun Shot00_Changed_Root() = ScreensHost(Screen.CategoryList, lastChoices())
 
 @Preview(name = "00 tall ScreensChats", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
@@ -252,6 +257,16 @@ fun Shot00_Tall_ScreensCalls() = ScreensHost(Screen.ScreensCalls)
 @Preview(name = "00 tall ScreensCallsLast", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable
 fun Shot00_Tall_ScreensCallsLast() = ScreensHost(Screen.ScreensCalls, lastChoices())
+
+// Cards behind lists off: Tiles and In the card grey out under their own note; Circles row keeps Strip placement live.
+@Preview(name = "00 tall ScreensChatsCardsOff", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensChatsCardsOff() =
+    ScreensHost(Screen.ScreensChats, mapOf(Prefs.KEY_GLASS_TAB_CARDS to false, ScreenOptions.CHATS_STATUS.key to "circles"))
+
+@Preview(name = "00 tall ScreensCallsCardsOff", widthDp = 412, heightDp = 2900, device = TALL_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
+@Composable
+fun Shot00_Tall_ScreensCallsCardsOff() = ScreensHost(Screen.ScreensCalls, mapOf(Prefs.KEY_GLASS_TAB_CARDS to false))
 
 @Preview(name = "00 tall ScreensCommunitiesLast", widthDp = 412, heightDp = 915, device = SHEET_DEVICE, showBackground = true, backgroundColor = 0xFF0A0A0A)
 @Composable

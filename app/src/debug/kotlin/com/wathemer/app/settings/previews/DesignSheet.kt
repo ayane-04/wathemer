@@ -68,7 +68,7 @@ private class GlyphGroup(val label: String, val glyphs: List<Glyph>, val tone: T
 private val neutral = Tone(TonalColors.ChipNeutral, TonalColors.ChipNeutralFg)
 
 private val glyphGroups = listOf(
-    GlyphGroup("chrome", listOf(Glyph.Back, Glyph.Menu, Glyph.Search, Glyph.Close, Glyph.Info, Glyph.Check, Glyph.Reset, Glyph.Plus), null),
+    GlyphGroup("chrome", listOf(Glyph.Back, Glyph.Menu, Glyph.Search, Glyph.Close, Glyph.Info, Glyph.Check, Glyph.Reset, Glyph.Plus, Glyph.Swap, Glyph.Arrow), null),
     GlyphGroup("colours", listOf(Glyph.Colours, Glyph.Unread, Glyph.Selection, Glyph.StatusBar), Tone.forKey("colours")),
     GlyphGroup("home", listOf(Glyph.Home, Glyph.ChatList, Glyph.SearchBar, Glyph.BottomNav, Glyph.Header, Glyph.Fab, Glyph.MiniFab), Tone.forKey("home")),
     GlyphGroup("chats", listOf(Glyph.Chats, Glyph.Bubbles, Glyph.Ticks, Glyph.Compose, Glyph.ChatHeader, Glyph.Quotes, Glyph.Misc, Glyph.Tray), Tone.forKey("chats")),

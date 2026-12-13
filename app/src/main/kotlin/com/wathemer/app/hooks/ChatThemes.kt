@@ -172,7 +172,7 @@ object ChatThemes {
     /** The switch's live value, so a chat opened after turning it off shows the main look. */
     private fun enabledNow(): Boolean = xprefs.getBoolean(Prefs.KEY_CHAT_THEMES_ENABLED, false)
 
-    /** True for a picture a chat theme made while Chat themes is off: that chat then shows the global wallpaper. */
+    /** True for a picture a chat theme made while Chat themes is off: that chat then falls back like one with no picture. */
     fun hidesWallpaper(entry: ChatWallpaperLibrary.Entry): Boolean {
         if (enabledNow()) return false
         return entries().any { it.jid == entry.jid && it.wallpaper == entry.stamp }

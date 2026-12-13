@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.wathemer.app.hooks.wallpaper.BitmapDecoder
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.components.Palette
+import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
 import java.io.File
 
 /** A picture the caller decoded, drawn instead of decoding the path. */
@@ -47,17 +48,25 @@ internal fun previewBlurDp(blurPx: Int, previewHeightPx: Float): Dp {
     return with(density) { scaled.toDp() }
 }
 
-/** Pass the live snap for the real wallpaper; a null snap, or a wallpaper off, unset, unreadable or undecodable, draws the doodle. */
+/** Pass the live snap for the real wallpaper, or in a chat the chat screen wallpaper the switch puts there; off, unset, unreadable, undecodable, or kept out of chats while [inChat], it draws the doodle. */
 @Composable
 fun ChatWallpaper(
     baseColor: Color,
     doodleColor: Color,
     snap: ThemeSnapshot? = null,
     modifier: Modifier = Modifier,
+    inChat: Boolean = true,
 ) {
-    val path = snap?.wallpaperPath
-        ?.takeIf { snap.wallpaperEnabled && it.isNotBlank() }
-        ?.takeIf { runCatching { File(it).canRead() }.getOrDefault(false) }
+    // The hook's rule for a chat with no picture of its own, so the preview shows what the chat will.
+    val shared = snap?.takeIf { inChat && it.wallpaperEnabled }?.let { ChatWallpaperLibrary.pictureFor(null, it.chatScreen, it.wallpaperHomeOnly) }
+    val context = LocalContext.current
+    val path = if (shared != null) {
+        ChatWallpaperLibrary.fileOf(context, shared).absolutePath
+    } else {
+        snap?.wallpaperPath
+            ?.takeIf { snap.wallpaperEnabled && it.isNotBlank() }
+            ?.takeIf { !inChat || ChatWallpaperLibrary.wallpaperInChats(snap.wallpaperHomeOnly) }
+    }?.takeIf { runCatching { File(it).canRead() }.getOrDefault(false) }
     val previewBitmap = LocalPreviewWallpaper.current
 
     // Decoded on this thread whenever the card is composed anew, a switch of preview kind included.
@@ -71,7 +80,7 @@ fun ChatWallpaper(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(baseColor)) {
-        val blurDp = previewBlurDp(snap?.wallpaperBlur ?: 0, with(LocalDensity.current) { maxHeight.toPx() })
+        val blurDp = previewBlurDp(shared?.blur ?: snap?.wallpaperBlur ?: 0, with(LocalDensity.current) { maxHeight.toPx() })
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
@@ -82,7 +91,7 @@ fun ChatWallpaper(
             },
             contentScale = ContentScale.Crop,
         )
-        val dim = snap?.wallpaperDim ?: 0
+        val dim = shared?.dim ?: snap?.wallpaperDim ?: 0
         if (dim > 0) {
             // Same colour constant the injector uses, so the dim reads the same here as in WhatsApp.
             Box(

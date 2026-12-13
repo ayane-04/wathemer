@@ -9,6 +9,7 @@ import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.HostCopies
 import com.wathemer.app.util.IconBalance
 import com.wathemer.app.util.IconPacks
 import de.robv.android.xposed.XposedBridge
@@ -246,11 +247,8 @@ internal object IconPackRuntime {
         }.getOrNull()
     }
 
-    /** Drops the copies of packs that were replaced or removed; the one in use and any being written stay. */
+    /** Drops the copies of packs that were replaced or removed, and part files a cut-short copy left; the one in use and any being written stay. */
     private fun prune(app: Application, keep: String) {
-        app.filesDir.listFiles()?.forEach { f ->
-            val n = f.name
-            if (n.startsWith(CACHE_PREFIX) && n != keep && !n.contains(".part")) f.delete()
-        }
+        HostCopies.prune(app.filesDir, CACHE_PREFIX, setOf(keep))
     }
 }

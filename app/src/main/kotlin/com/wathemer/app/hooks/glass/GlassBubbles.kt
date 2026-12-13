@@ -3,6 +3,7 @@
 package com.wathemer.app.hooks.glass
 
 import android.app.Application
+import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.RectF
@@ -11,6 +12,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.ListView
+import com.wathemer.app.glass.BubbleColour
+import com.wathemer.app.glass.BubbleColourOf
+import com.wathemer.app.glass.BubbleGlassPainter
 import com.wathemer.app.glass.BubbleMaskFields
 import com.wathemer.app.glass.GlassBubbleBackground
 import com.wathemer.app.glass.GlassBubbleDrawable
@@ -22,11 +26,15 @@ import com.wathemer.app.glass.MaskRef
 import com.wathemer.app.glass.RectList
 import com.wathemer.app.hooks.BubbleShapes
 import com.wathemer.app.hooks.ChatBubbles
+import com.wathemer.app.hooks.ChatThemes
+import com.wathemer.app.hooks.ColorSeeds
 import com.wathemer.app.hooks.ModulePrefs
 import com.wathemer.app.hooks.dexkit.Deobfuscator
 import com.wathemer.app.hooks.screens.ChatScreen
 import com.wathemer.app.settings.prefs.GlassDefaults
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
+import com.wathemer.app.util.GlassInk
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -53,6 +61,16 @@ private const val BUBBLE_TINT_BOOST = 5
 private val bubbleTintColor: Int
     get() = glassTint((TINT_ALPHA + BUBBLE_TINT_BOOST).coerceIn(0, 255))
 
+/** The strongest a user's colour tints a bubble, the selected chip's alpha; past it the glass reads as paint. */
+private const val BUBBLE_COLOUR_CAP = 105
+
+/** Each side's own colour on its glass, set once the hook is in with the switch on; null keeps the shared tint. */
+private var colourIn: BubbleColour? = null
+private var colourOut: BubbleColour? = null
+
+/** A chat whose theme carries its own colours keeps the shared tint, as its text keeps its own colours. */
+private val mainLookColours: (View) -> Boolean = { v -> ChatThemes.owner(v) == null }
+
 /** Rim alpha for the bubbles and the stamped glass; the painter strokes it only where the light program is missing. */
 internal const val BUBBLE_RIM_ALPHA = 46
 
@@ -69,7 +87,7 @@ private fun bubbleParams(density: Float) = GlassParams(density).apply {
     // tintColor deliberately unset: it resolves after WhatsApp asks for this drawable, so a provider supplies it.
 }
 
-/** PRIORITY_HIGHEST so this result is the factory's last word; the user's bubble colours are deliberately ignored while glass is on. True once the hook is in. */
+/** PRIORITY_HIGHEST so this result is the factory's last word; the user's bubble colours tint it only with their switch on. True once the hook is in. */
 internal fun installBubbleGlass(app: Application): Boolean {
     val cl = app.classLoader
     // The resolver opens DexKit itself on a cache miss, so this never relies on BubbleColors or BubbleShapes having opened it.
@@ -84,6 +102,9 @@ internal fun installBubbleGlass(app: Application): Boolean {
     var right = 0
     // The switch: a mask pack shapes the glass. Colour art is handed back as itself either way.
     var shapedOn = GlassDefaults.SHAPED_BUBBLES
+    var tinted = false
+    var inColour: BubbleColour? = null
+    var outColour: BubbleColour? = null
     runCatching {
         val p = ModulePrefs.open()
         p.reload()
@@ -91,6 +112,11 @@ internal fun installBubbleGlass(app: Application): Boolean {
         right = p.getInt(Prefs.BUBBLE_RIGHT_BG, 0)
         bubbleMergeOn = p.getBoolean(Prefs.KEY_GLASS_BUBBLE_MERGE, GlassDefaults.BUBBLE_MERGE)
         shapedOn = p.getBoolean(Prefs.KEY_GLASS_SHAPED_BUBBLES, GlassDefaults.SHAPED_BUBBLES)
+        tinted = ModulePrefs.glassTintsBubbles(p)
+        if (tinted) {
+            inColour = bubbleColourOf(p, Prefs.BUBBLE_LEFT_BG)
+            outColour = bubbleColourOf(p, Prefs.BUBBLE_RIGHT_BG)
+        }
     }
     // The packs load under glass too: colour art is drawn as itself and, where the fused program runs, a mask side lends the glass its outline.
     val packs = BubbleShapes.installUnderGlass(app, cl, shapedOn && GlassShader.supported)
@@ -101,11 +127,11 @@ internal fun installBubbleGlass(app: Application): Boolean {
     )
     // A chat theme's own bubble shape reaches its glass through this hook; false with Chat themes off.
     val chatPacks = ChatBubbles.installUnderGlass(app, cl, method)
-    // Logged, not used: both sides share one tint, and this line answers "the bubbles are not my colour".
+    // This line answers "the bubbles are not my colour": the colours reach the glass only with their switch on.
     XposedBridge.log(
         "[$TAG] bubble glass arming on ${method.name} " +
-            "(prefs left=%08x right=%08x; deliberately ignored, one glass tint; merge=%b)"
-                .format(left, right, bubbleMergeOn),
+            "(prefs left=%08x right=%08x; colours tint the glass=%b in=%s out=%s; merge=%b)"
+                .format(left, right, tinted, describe(inColour), describe(outColour), bubbleMergeOn),
     )
     XposedBridge.hookMethod(
         method,
@@ -120,12 +146,14 @@ internal fun installBubbleGlass(app: Application): Boolean {
                 // A chat whose theme names a shape for this side takes it over the main look's; null leaves the side to the main look.
                 val own = if (chatPacks) ChatBubbles.glassSideOf(param.thisObject, position) else null
                 val kind = own?.kind ?: BubbleShapes.glassKind(position)
+                // Only a side's own bubble in WhatsApp's newer layout (arg 4) places its row's content: centred ones and decorations are drawn inside rows too.
+                val places = (position == 2 || position == 3) && param.args.getOrNull(4) == true
                 // A colour art side keeps the pack's own drawable with no glass over it; BubbleColors leaves shaped sides untinted.
                 if (kind == BubbleShapes.GlassKind.ART) {
                     val art = if (own != null) BubbleShapes.packCopy(own.style, position, continuation) else BubbleShapes.packCopy(position, continuation)
                     if (art != null) {
                         // Rows that show no bubble ask the factory too; the art keeps off them, as the glass does.
-                        param.result = GlassArtBubble(art, { currentRow }, ::isBubblelessRow)
+                        param.result = GlassArtBubble(art, { currentRow }, ::isBubblelessRow, if (places) ::keepBubbleContent else null)
                         logOnce("bubble art kept under glass (position=$position)")
                         return
                     }
@@ -137,10 +165,14 @@ internal fun installBubbleGlass(app: Application): Boolean {
                     0
                 }
                 if (position == 3) flag = flag or GlassBubblePane.FLAG_SIDE_OUT
+                if (position == 2) flag = flag or GlassBubblePane.FLAG_SIDE_IN
                 if (continuation) flag = flag or GlassBubblePane.FLAG_CONT
                 // The chat's shape rides in the flag, so the list's mark and the drawable's own path both find it.
                 if (shaped) flag = flag or GlassBubblePane.FLAG_SHAPED or (if (own != null) GlassBubblePane.packFlag(own.style) else 0)
-                // One tint for both sides; sender is carried by alignment, per-side colour belongs behind an explicit opt-in.
+                // One shared tint for both sides, unless the switch lets each side's own colour tint its glass.
+                val colour = colourOfSide(position)
+                // Plain glass over WhatsApp's own inset, once the frame can tell media rows; a mask side pads by its pack, so its content stays.
+                val shift = if (places && kind == BubbleShapes.GlassKind.NONE && MEDIA_FRAME_ARMED) contentShiftOf(param.result as? Drawable, density) else 0
                 val bp = bubbleParams(density)
                 param.result = GlassBubbleDrawable(
                     params = bp,
@@ -153,7 +185,7 @@ internal fun installBubbleGlass(app: Application): Boolean {
                     source = { host -> wallpaperRecordOf(host) },
                     rowProvider = { currentRow },
                     // A copy is stored: bounds is the drawable's live Rect and WhatsApp mutates it for the next row.
-                    report = { row, bounds, f ->
+                    report = { row, bounds, f, mirrored ->
                         // Stored at rest: the swipe offset is subtracted here and collectBubbleRects adds the live one back.
                         val dx = rowDisplacement(row).toInt()
                         val cur = bubbleBoundsByRow[row]
@@ -174,6 +206,7 @@ internal fun installBubbleGlass(app: Application): Boolean {
                             cur.rowH = row.height
                             cur.flag = f
                         }
+                        if (places) placeBubbleContent(row, shift, mirrored)
                     },
                     listDraws = { row -> bubbleBackgroundActive() && row.parent === convListRef?.get() },
                     flag = flag,
@@ -181,12 +214,111 @@ internal fun installBubbleGlass(app: Application): Boolean {
                     maskFor = if (shaped) ::bubbleMaskFor else null,
                     ios = if (IOS_STYLE) ::iosGlassFor else null,
                     fit = if (MEDIA_FRAME_ARMED) ::fitToFrame else null,
+                    colour = colour,
+                    colourHere = if (colour != null) mainLookColours else null,
                 )
                 logOnce("bubble glass applied (position=$position${if (shaped) ", shaped" else ""})")
             }
         },
     )
+    // Only once the hook is in, so a missing hook never leaves an ink for glass that is not drawn.
+    colourIn = inColour
+    colourOut = outColour
+    armBubbleContent()
     return true
+}
+
+/** One side's colour on its glass from the store, capped and a step off the seeds; null when the side has none. */
+private fun bubbleColourOf(p: SharedPreferences, key: String): BubbleColour? {
+    val from = p.getInt(key, 0)
+    if (from == 0) return null
+    val g = FillGradient.read(key, glass = true) { p.getInt(it, 0) }
+    return BubbleColour(
+        from = capColour(from),
+        to = if (g != null) capColour(g.to) else 0,
+        gradient = g != null,
+        screen = g?.mode == FillGradient.MODE_SCREEN,
+        dir = g?.dir ?: FillGradient.DIR_DOWN,
+    )
+}
+
+/** Alpha held to [BUBBLE_COLOUR_CAP]; the seed step keeps the colour where a fallback draws it through Paint.setColor. */
+private fun capColour(argb: Int): Int {
+    val capped = (minOf(argb ushr 24, BUBBLE_COLOUR_CAP) shl 24) or (argb and 0xFFFFFF)
+    return ColorSeeds.dodgeDayCollision(ColorSeeds.dodgeCollision(capped, emptyList()), emptyList())
+}
+
+/** The user's colour for a bubble of WhatsApp's [position]: 3 outgoing, 2 incoming; a centred row has none. */
+private fun colourOfSide(position: Int): BubbleColour? = when (position) {
+    3 -> colourOut
+    2 -> colourIn
+    else -> null
+}
+
+/** The same by the side bits of a bubble's flag, for the list's layer. */
+private fun colourOfFlag(flag: Int): BubbleColour? = when {
+    (flag and GlassBubblePane.FLAG_SIDE_OUT) != 0 -> colourOut
+    (flag and GlassBubblePane.FLAG_SIDE_IN) != 0 -> colourIn
+    else -> null
+}
+
+/** For the install log: a colour, and for a gradient its second stop and behaviour. */
+private fun describe(c: BubbleColour?): String = when {
+    c == null -> "none"
+    !c.gradient -> "%08x".format(c.from)
+    else -> "%08x>%08x %s".format(c.from, c.to, if (c.screen) "screen" else "inside")
+}
+
+/** A middle grey assumed behind the glass until the wallpaper's own is known. */
+private const val UNKNOWN_BACKDROP = 0.5f
+
+/** Bubble half sizes, dp, that New Glass Style's estimate covers: a one-line bubble and a large one, whose fills differ. */
+private val IOS_INK_HALF_DP = floatArrayOf(18f, 60f)
+
+/** Each side's ink in light and in dark mode, for the luma it was worked out at; 0 is not yet. */
+private val inkCache = IntArray(4)
+private var inkCacheLuma = Float.NaN
+
+/** The ink message text takes on [outgoing]'s coloured glass in [v]'s window; 0 when that side keeps the shared tint or shows colour art. */
+internal fun glassBubbleInk(v: View, outgoing: Boolean): Int {
+    val c = (if (outgoing) colourOut else colourIn) ?: return 0
+    // Colour art is drawn as itself with no glass under it, so its text keeps WhatsApp's colour.
+    if (sideKind(v, outgoing) == BubbleShapes.GlassKind.ART) return 0
+    val luma = glassBackdropLuma
+    if (luma != inkCacheLuma) {
+        inkCache.fill(0)
+        inkCacheLuma = luma
+    }
+    val slot = (if (outgoing) 2 else 0) + (if (isNight(v)) 1 else 0)
+    val cached = inkCache[slot]
+    if (cached != 0) return cached
+    val g = if (luma >= 0f) luma / 255f else UNKNOWN_BACKDROP
+    return GlassInk.pick(c.from, c.to, c.gradient, backdropsFor(v, g)).also { inkCache[slot] = it }
+}
+
+/** The kind the hook gives [outgoing]'s side in [v]'s chat: the chat's own shape before the main look's, by the hook's rule. */
+private fun sideKind(v: View, outgoing: Boolean): BubbleShapes.GlassKind {
+    val own = if (ChatBubbles.reachesOwner()) ChatThemes.of(v)?.glassSide(outgoing) else null
+    return own?.kind ?: BubbleShapes.glassKind(if (outgoing) 3 else 2)
+}
+
+/** What the glass shows over a grey [g] before the colour lies on it, in this window's glass style. */
+private fun backdropsFor(v: View, g: Float): FloatArray {
+    val ios = iosGlassFor(v)
+    if (ios == null) {
+        val ceil = GlassShader.capCeil(GlassParams.defaultBrightCap)
+        return floatArrayOf(
+            GlassInk.waGrade(
+                g, GlassParams.defaultTransGamma, GlassParams.defaultBloom, GlassParams.defaultBloomThreshold, ceil, GlassShader.capKnee(ceil),
+            ),
+        )
+    }
+    val f = ios.fillColor
+    val fillGrey = (0.2126f * ((f shr 16) and 0xFF) + 0.7152f * ((f shr 8) and 0xFF) + 0.0722f * (f and 0xFF)) / 255f
+    val ambient = BubbleGlassPainter.ambientFor(ios, g)
+    return FloatArray(IOS_INK_HALF_DP.size) { i ->
+        GlassInk.iosGrade(g, ios.tone, fillGrey, ios.fillOpacityAt(IOS_INK_HALF_DP[i]), ios.dim, ambient)
+    }
 }
 
 private val innerRoundTag = tagKey("wathemer-inner-round")
@@ -224,7 +356,7 @@ internal var bubblelessRootIds = IntArray(0)
 private val bubblelessRowCache = WeakHashMap<View, Boolean>()
 
 /** Painting a bubble for these puts a slab where WhatsApp shows none. */
-private fun isBubblelessRow(row: View): Boolean {
+internal fun isBubblelessRow(row: View): Boolean {
     if (bubblelessRootIds.isEmpty()) return false
     bubblelessRowCache[row]?.let { return it }
     val found = bubblelessRootIds.any { row.findViewById<View>(it) != null }
@@ -258,6 +390,7 @@ internal fun ensureBubbleBackground(list: AbsListView) {
     bg.rimColor = glassTint(BUBBLE_RIM_ALPHA)
     bg.rimWidth = density
     bg.collect = { out -> collectBubbleRects(out) }
+    if ((colourIn != null || colourOut != null) && mainLookColours(list)) bg.colourOf = BubbleColourOf(::colourOfFlag)
     bg.flatRadiusPx = ChatScreen.bubbleFlatDp(if (bubbleMergeOn) BUBBLE_FLAT_RADIUS_DP else 0f) * density
     // Rotation, split screen and folds resize the list; the bitmap survives, the mapping does not.
     bg.onGeometryChanged = { markWallpaperGeometryDirty() }

@@ -1,4 +1,4 @@
-// The theme store's card for a theme, a wallpaper or an icon pack, and the picture every store page draws.
+// The theme store's card for a theme, a wallpaper, an icon pack or an emoji set, and the picture every store page draws.
 package com.wathemer.app.settings.pages
 
 import android.text.format.Formatter
@@ -50,7 +50,6 @@ import com.wathemer.app.settings.tonal.TonalPress
 import com.wathemer.app.settings.tonal.TonalType
 import com.wathemer.app.store.StoreAsset
 import com.wathemer.app.store.StoreItem
-import com.wathemer.app.store.StoreKind
 import com.wathemer.app.store.StoreSession
 
 // ── Pictures ─────────────────────────────────────────────────────────────
@@ -137,7 +136,7 @@ internal fun StoreCard(item: StoreItem, have: StoreHave, download: StoreSession.
                 contentDescription = "${item.name} by ${item.author}" + (state?.let { ", $it" } ?: "")
             },
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(if (item.kind == StoreKind.PACK) PACK_ASPECT else PORTRAIT_ASPECT)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (landscape(item.kind)) PACK_ASPECT else PORTRAIT_ASPECT)) {
             StoreImage(item.thumb, Modifier.fillMaxSize(), ContentScale.Crop)
             // Top start holds Update and nothing else: the corner is kept for a dynamic wallpaper's badge.
             when {

@@ -25,6 +25,7 @@ import com.wathemer.app.settings.prefs.ThemeTicks
 import com.wathemer.app.settings.prefs.ThemeWallpaper
 import com.wathemer.app.store.StoreAsset
 import com.wathemer.app.store.StoreCategory
+import com.wathemer.app.store.StoreEmoji
 import com.wathemer.app.store.StoreIndex
 import com.wathemer.app.store.StoreItem
 import com.wathemer.app.store.StoreKind
@@ -35,6 +36,7 @@ import com.wathemer.app.store.StoreSession
 import com.wathemer.app.store.StoreTheme
 import com.wathemer.app.store.StoreWallpaper
 import com.wathemer.app.update.Release
+import com.wathemer.app.util.EmojiSets
 import com.wathemer.app.util.IconPacks
 import java.io.File
 import java.time.LocalDate
@@ -122,6 +124,8 @@ internal val SampleWallpaperCategories = listOf(
 )
 
 internal val SamplePackCategories = listOf(StoreCategory("line", "Line"), StoreCategory("solid", "Solid"), StoreCategory("pixel", "Pixel"))
+
+internal val SampleEmojiCategories = listOf(StoreCategory("sets", "Emoji sets"))
 
 // The path the catalogue rebuilds, and a checksum that names this one picture, so two kinds that share an id draw two pictures.
 private fun siteAsset(kind: StoreKind, id: String, file: String): StoreAsset {
@@ -275,10 +279,49 @@ internal val SamplePacks: List<StorePack> = listOf(
     samplePack("sample-pixelcolour", "Pixel Colour", "pixel", 128_702, true, "Bright 8-bit pixel art icons in colour."),
 )
 
+internal fun sampleEmoji(
+    id: String,
+    name: String,
+    size: Long,
+    licence: String,
+    description: String,
+    emojiVersion: String = "17.0",
+    emojiCount: Int = 3953,
+): StoreEmoji = StoreEmoji(
+    id = id,
+    version = 1,
+    name = name,
+    author = "WaThemer",
+    description = description,
+    category = "sets",
+    added = "2026-12-07",
+    updated = "2026-12-07",
+    minApp = 1,
+    tags = emptyList(),
+    emojiVersion = emojiVersion,
+    licence = licence,
+    emojiCount = emojiCount,
+    fileUrl = "https://example.invalid/em-$id-v1.wtemoji",
+    fileSize = size,
+    fileSha256 = "emoji-$id",
+    thumb = siteAsset(StoreKind.EMOJI, id, "thumb.webp"),
+    shots = (1..3).map { siteAsset(StoreKind.EMOJI, id, "shot-$it.webp") },
+    usable = true,
+)
+
+// The four first sets, under sample ids.
+internal val SampleEmojiSets: List<StoreEmoji> = listOf(
+    sampleEmoji("sample-twemoji", "Twemoji", 14_521_858, "CC-BY-4.0", "Flat, bold emoji from the Twemoji project, first drawn by Twitter and kept up to date by jdecked."),
+    sampleEmoji("sample-openmoji", "OpenMoji", 13_834_919, "CC-BY-SA-4.0", "Open-source emoji with a black outline, from the OpenMoji project."),
+    sampleEmoji("sample-blobmoji", "Blobmoji", 14_921_835, "Apache-2.0", "The round blobs of older Android, carried on by the Blobmoji project.", "15.0", 3684),
+    sampleEmoji("sample-noto", "Noto Emoji", 24_575_905, "OFL-1.1", "Google's Noto Color Emoji, as on Pixel phones.", "18.0", 3972),
+)
+
 internal fun sampleIndex(
     themes: List<StoreTheme> = SampleStoreThemes,
     wallpapers: List<StoreWallpaper> = SampleWallpapers,
     packs: List<StorePack> = SamplePacks,
+    emojis: List<StoreEmoji> = emptyList(),
     expires: String = "2999-01-01",
     generated: String = "2026-11-20T10:00:00Z",
 ): StoreIndex = StoreIndex(
@@ -293,6 +336,8 @@ internal fun sampleIndex(
     packs = packs,
     wallpaperCategories = SampleWallpaperCategories,
     wallpapers = wallpapers,
+    emojiCategories = SampleEmojiCategories,
+    emojis = emojis,
 )
 
 internal fun sampleView(
@@ -307,6 +352,8 @@ internal fun wallpaperOf(id: String): StoreWallpaper = SampleWallpapers.first { 
 
 internal fun packOf(id: String): StorePack = SamplePacks.first { it.id == id }
 
+internal fun emojiOf(id: String): StoreEmoji = SampleEmojiSets.first { it.id == id }
+
 // A saved copy of a store theme, at the version given: Saved when it is the current one, Update when it is older.
 internal fun savedCopy(theme: StoreTheme, version: Int, stamp: Int = 10): ThemeLibrary.Slot =
     sampleSlot(stamp, sampleDoc(theme.name, 0xFFC95548.toInt(), 0xFF0A0A0A.toInt(), 0xFFFFFFFF.toInt(), colours = 3, store = ThemeStoreRef(theme.id, version)))
@@ -314,6 +361,10 @@ internal fun savedCopy(theme: StoreTheme, version: Int, stamp: Int = 10): ThemeL
 // An imported copy of a store pack at the store's version given; 0 is a copy the person picked from a file.
 internal fun importedCopy(pack: StorePack, version: Int, stamp: Int = 20): IconPacks.Imported =
     IconPacks.Imported(pack.id, pack.name, "${pack.id}.wtpack", stamp, version)
+
+// A kept copy of a store emoji set at the version given; 0 is a set the person picked from a file.
+internal fun importedEmoji(set: StoreEmoji, version: Int, stamp: Int = 30): EmojiSets.Imported =
+    EmojiSets.Imported(set.id, set.name, stamp, version)
 
 // A download a little past [percent], so the number reads the same whether the screen rounds or cuts it.
 internal fun runningAt(item: StoreItem, percent: Int): StoreSession.Download.Running =
@@ -376,6 +427,7 @@ internal class SampleStoreSource(private val docOf: (StoreTheme) -> ThemeDoc? = 
         val id = parts.getOrElse(1) { "" }
         when (parts.first()) {
             StoreKind.PACK.folder -> packPicture(id, parts.last())
+            StoreKind.EMOJI.folder -> emojiPicture(id, parts.last())
             StoreKind.WALLPAPER.folder -> wallpaperPicture(id)
             else -> themePicture(id, parts.last())
         }
@@ -548,6 +600,60 @@ private fun packPicture(id: String, file: String): Bitmap {
             packIcon(canvas, paint, 532f, 329f, 64f, style, if (colour) PackInks[0] else 0xFFFFFFFF.toInt())
         }
     }
+    return bitmap
+}
+
+private val EmojiFaces = intArrayOf(
+    0xFFFFCC4D.toInt(), 0xFFF4900C.toInt(), 0xFFDD2E44.toInt(), 0xFF5DADEC.toInt(), 0xFF77B255.toInt(), 0xFFAA8ED6.toInt(),
+)
+
+/** One round face, flat; a set drawn with an outline gets its edge as well. */
+private fun emojiFace(canvas: Canvas, paint: Paint, x: Float, y: Float, radius: Float, color: Int, outlined: Boolean) {
+    paint.style = Paint.Style.FILL
+    paint.color = color
+    canvas.drawCircle(x, y, radius, paint)
+    paint.color = 0xFF3B2A1A.toInt()
+    canvas.drawCircle(x - radius * 0.34f, y - radius * 0.2f, radius * 0.11f, paint)
+    canvas.drawCircle(x + radius * 0.34f, y - radius * 0.2f, radius * 0.11f, paint)
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = radius * 0.1f
+    canvas.drawArc(RectF(x - radius * 0.45f, y - radius * 0.3f, x + radius * 0.45f, y + radius * 0.5f), 20f, 140f, false, paint)
+    if (outlined) {
+        paint.strokeWidth = radius * 0.08f
+        canvas.drawCircle(x, y, radius, paint)
+    }
+    paint.style = Paint.Style.FILL
+}
+
+/** An emoji set as a card or a shot: a grid of round faces on a light ground, outlined for OpenMoji's id. */
+private fun emojiPicture(id: String, file: String): Bitmap {
+    val card = !file.startsWith("shot-")
+    val width = if (card) 660 else 360
+    val height = if (card) 466 else 640
+    val columns = if (card) 5 else 8
+    val rows = if (card) 3 else 14
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = 0xFFEEF0F5.toInt()
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+    val cell = minOf(width.toFloat() / columns, height.toFloat() / rows)
+    for (row in 0 until rows) {
+        for (col in 0 until columns) {
+            val x = (width - cell * columns) / 2f + cell * (col + 0.5f)
+            val y = (height - cell * rows) / 2f + cell * (row + 0.5f)
+            emojiFace(canvas, paint, x, y, cell * 0.38f, EmojiFaces[(row * columns + col) % EmojiFaces.size], id.contains("openmoji"))
+        }
+    }
+    return bitmap
+}
+
+/** The strip a set's picker cell shows: six faces on a clear ground, as the tool draws one. */
+internal fun emojiStrip(id: String): Bitmap {
+    val bitmap = Bitmap.createBitmap(656, 96, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    for (i in 0 until 6) emojiFace(canvas, paint, 48f + i * 112f, 48f, 44f, EmojiFaces[(i + id.length) % EmojiFaces.size], id.contains("openmoji"))
     return bitmap
 }
 

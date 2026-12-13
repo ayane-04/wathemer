@@ -1,4 +1,4 @@
-// The theme store's lists: a sorted page for a theme tab or a See all, and the shelves of wallpapers and icon packs.
+// The theme store's lists: a sorted page for a theme tab or a See all, and the shelves of wallpapers, icon packs and emoji sets.
 package com.wathemer.app.settings.pages
 
 import androidx.compose.foundation.background
@@ -79,14 +79,14 @@ private val PageBottomPadding = PaddingValues(bottom = TonalDims.PageBottom)
 private val ShelfPadding = PaddingValues(horizontal = TonalDims.PageSide)
 private val CardSpacing = Arrangement.spacedBy(TonalDims.GridGap)
 
-/** Cards in a row of the sorted page: icon packs are landscape, so they go two to a row. */
-private fun columnsOf(kind: StoreKind): Int = if (kind == StoreKind.PACK) 2 else 3
+/** Cards in a row of the sorted page: landscape kinds go two to a row. */
+private fun columnsOf(kind: StoreKind): Int = if (landscape(kind)) 2 else 3
 
 /** How many cards a shelf shows whole; a third card or a fourth peeks past the edge. */
-private fun shelfFit(kind: StoreKind): Int = if (kind == StoreKind.PACK) 2 else 3
+private fun shelfFit(kind: StoreKind): Int = if (landscape(kind)) 2 else 3
 
 private fun shelfCardWidth(kind: StoreKind, page: Dp): Dp {
-    val inset = if (kind == StoreKind.PACK) PackShelfInset else PortraitShelfInset
+    val inset = if (landscape(kind)) PackShelfInset else PortraitShelfInset
     return ((page - inset) / shelfFit(kind)).coerceAtLeast(0.dp)
 }
 
@@ -273,7 +273,7 @@ internal fun StoreShelf(
     }
 }
 
-/** Wallpapers or icon packs: a shelf per category that has something, in the catalogue's order; icon packs open with the pack in use. */
+/** Wallpapers, icon packs or emoji sets: a shelf per category that has something, in the catalogue's order; packs and emoji sets open with the one in use. */
 @Composable
 internal fun StoreShelvesTab(
     kind: StoreKind,
@@ -288,17 +288,17 @@ internal fun StoreShelvesTab(
     val shelves = remember(categories, items) {
         categories.mapNotNull { c -> items.filter { it.category == c.id }.takeIf { it.isNotEmpty() }?.let { c to it } }
     }
-    val packs = kind == StoreKind.PACK
+    val wide = landscape(kind)
     BoxWithConstraints(modifier) {
         val width = shelfCardWidth(kind, pageWidth())
         val fit = shelfFit(kind)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PageBottomPadding) {
-            if (packs) {
-                item(key = "inuse", contentType = "inuse") { InUseRow(have.packInUseName) }
+            if (wide) {
+                item(key = "inuse", contentType = "inuse") { InUseRow(if (kind == StoreKind.EMOJI) have.emojiInUseName else have.packInUseName) }
             }
             itemsIndexed(shelves, key = { _, shelf -> "shelf:" + shelf.first.id }, contentType = { _, _ -> "shelf" }) { i, (category, list) ->
                 val top = when {
-                    packs -> if (i == 0) 0.dp else PackShelfGap
+                    wide -> if (i == 0) 0.dp else PackShelfGap
                     i == 0 -> WallpaperShelfFirst
                     else -> WallpaperShelfGap
                 }
@@ -346,7 +346,7 @@ private fun Shelf(
     }
 }
 
-/** The icon pack in use; it opens nothing. */
+/** The icon pack or emoji set in use; it opens nothing. */
 @Composable
 private fun InUseRow(name: String) {
     Row(

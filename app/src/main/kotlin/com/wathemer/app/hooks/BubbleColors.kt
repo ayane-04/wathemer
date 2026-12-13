@@ -1,4 +1,4 @@
-// Bubble theming. Layer 1 tints WA's bubble drawables, layer 2 kills the WDS outline foregrounds
+// Bubble theming. Layer 1 tints WA's bubble drawables or fills them with a gradient, layer 2 kills the WDS outline foregrounds
 // that leak against translucent colours, layer 3 restores the rounded clip layer 2 removed.
 package com.wathemer.app.hooks
 
@@ -17,7 +17,9 @@ import com.wathemer.app.hooks.dexkit.Deobfuscator
 import com.wathemer.app.hooks.dispatch.ForegroundKillDispatcher
 import com.wathemer.app.hooks.dispatch.TextColorDispatcher
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
+import com.wathemer.app.hooks.glass.glassBubbleInk
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.GlassInk
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Method
@@ -30,6 +32,10 @@ private fun dlog(m: String) { XposedBridge.log("$TAG: $m") }
 object BubbleColors {
 
     private val xprefs: ModulePrefs.WtPrefs by lazy { ModulePrefs.open() }
+
+    /** The sides whose colour tints their glass and whose text has no colour of its own, so it takes the glass's ink. */
+    private var inkLeft = false
+    private var inkRight = false
 
     /** Wire bubble theming into the WA process. Called from ModernEntry at app create. */
     fun install(app: Application, classLoader: ClassLoader) {
@@ -44,12 +50,20 @@ object BubbleColors {
         // When a side has a custom shape, BubbleShapes owns that side's appearance and tinting.
         val shapeIn = xprefs.getInt(Prefs.BUBBLE_STYLE_INCOMING, 0)
         val shapeOut = xprefs.getInt(Prefs.BUBBLE_STYLE_OUTGOING, 0)
+        val gradIn = if (shapeIn == 0) BubbleGradient.read(xprefs, Prefs.BUBBLE_LEFT_BG, "bubble/gradientIn") else null
+        val gradOut = if (shapeOut == 0) BubbleGradient.read(xprefs, Prefs.BUBBLE_RIGHT_BG, "bubble/gradientOut") else null
+        // The time pill has no pack shape, so a side with a pack still gives its pill the gradient.
+        val pillIn = if (shapeIn == 0) gradIn else BubbleGradient.read(xprefs, Prefs.BUBBLE_LEFT_BG, "bubble/gradientPillIn")
+        val pillOut = if (shapeOut == 0) gradOut else BubbleGradient.read(xprefs, Prefs.BUBBLE_RIGHT_BG, "bubble/gradientPillOut")
 
         val bgActive = leftBg != 0 || rightBg != 0
         val textActive = leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0
         // A chat theme's fills and edge fixes need solid bubbles; its text and time colours apply under glass too.
         val chatFill = ChatThemes.bubblesFollow
         val chatText = ChatThemes.enabled
+        val inked = ModulePrefs.glassTintsBubbles(xprefs)
+        inkLeft = inked && leftBg != 0 && leftText == 0
+        inkRight = inked && rightBg != 0 && rightText == 0
 
         if (!bgActive && !textActive && !chatText) {
             XposedBridge.log("$TAG: no bubble colours set; skipping all hooks")
@@ -61,12 +75,20 @@ object BubbleColors {
         if (bgActive) {
             runCatching {
                 if (Deobfuscator.loadBubbleProviderClass(app, classLoader) != null) {
-                    // Only the main bubble factory defers to shapes; date pill and border keep their tint unconditionally.
-                    hookBubbleMethod(
+                    // Only the main bubble factory defers to shapes; the time pill takes its side's gradient too, and the border stays solid.
+                    val hooked = hookBubbleMethod(
                         Deobfuscator.loadBubbleDrawableMethod(app, classLoader), leftBg, rightBg, 0,
                         shapeIncoming = shapeIn, shapeOutgoing = shapeOut,
+                        gradientIncoming = gradIn, gradientOutgoing = gradOut,
                     )
-                    hookBubbleMethod(Deobfuscator.loadBalloonDateDrawableMethod(app, classLoader), leftBg, rightBg, 0)
+                    if (hooked) {
+                        gradIn?.arm(classLoader)
+                        gradOut?.arm(classLoader)
+                    }
+                    hookBubbleMethod(
+                        Deobfuscator.loadBalloonDateDrawableMethod(app, classLoader), leftBg, rightBg, 0,
+                        gradientIncoming = pillIn, gradientOutgoing = pillOut, pill = true,
+                    )
                     hookBubbleMethod(Deobfuscator.loadBalloonBorderDrawableMethod(app, classLoader), leftBg, rightBg, 1)
                     Deobfuscator.saveCache()
                 } else {
@@ -85,7 +107,7 @@ object BubbleColors {
         }
 
         // ── Text + timestamp hooks gate independently ──
-        if (textActive || chatText) {
+        if (textActive || chatText || inkLeft || inkRight) {
             runCatching {
                 hookBubbleTextColors(app, leftText, rightText, leftDate, rightDate)
             }.onFailure { XposedBridge.log("$TAG: text/date hooks FAILED: ${it.stackTraceToString()}") }
@@ -94,7 +116,7 @@ object BubbleColors {
 
     // ── Layer 1: tint the bubble Drawable methods ────────────────────────────────────────────
 
-    /** Per-side bg tint. mutate() before the filter is mandatory: shared ConstantState bleeds tint across rows. */
+    /** Per-side bg tint, true once hooked. mutate() before the filter is mandatory: shared ConstantState bleeds tint across rows. */
     private fun hookBubbleMethod(
         method: Method?,
         leftColor: Int,
@@ -102,10 +124,13 @@ object BubbleColors {
         directionArgIndex: Int,
         shapeIncoming: Int = 0,
         shapeOutgoing: Int = 0,
-    ) {
+        gradientIncoming: BubbleGradient? = null,
+        gradientOutgoing: BubbleGradient? = null,
+        pill: Boolean = false,
+    ): Boolean {
         if (method == null) {
             dlog("skip; method null (dirArg=$directionArgIndex)")
-            return
+            return false
         }
         XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
@@ -129,10 +154,14 @@ object BubbleColors {
                 if (color == 0) return
                 drawable.mutate()
                 drawable.colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+                // The colour stays on the bubble inside, so one that cannot take its gradient shows the first colour.
+                val gradient = if (side == BubbleSide.OUTGOING) gradientOutgoing else gradientIncoming
+                if (gradient != null) param.result = GradientBubble.of(drawable, gradient, pill, side == BubbleSide.OUTGOING)
             }
         })
         dlog("hooked ${method.toGenericString()} (dirArg=$directionArgIndex" +
             (if (shapeIncoming != 0 || shapeOutgoing != 0) ", deferring to shapes in=$shapeIncoming out=$shapeOutgoing" else "") + ")")
+        return true
     }
 
     // ── Layer 2: kill WDS rounded-outline foregrounds on bubble surfaces ─────────────────────
@@ -255,7 +284,7 @@ object BubbleColors {
                 leftText, rightText, leftDate, rightDate)
             if (c != 0) tv.setTextColor(c)
         }
-        val mainText = leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0
+        val mainText = leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0 || inkLeft || inkRight
         for (id in listOf(messageTextId, dateId)) {
             if (id == 0) continue
             ViewThemeDispatcher.onId(id) { v ->
@@ -281,7 +310,7 @@ object BubbleColors {
         // A chat theme with colours has its own, and 0 there is WhatsApp's colour: the main look is never borrowed.
         val look = ChatThemes.owner(tv)
         // Nothing to paint here, so the side walk below is not paid.
-        val paints = look?.paintsBubbleText ?: (leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0)
+        val paints = look?.paintsBubbleText ?: (leftText != 0 || rightText != 0 || leftDate != 0 || rightDate != 0 || inkLeft || inkRight)
         if (!paints) return 0
         // null = side unknown. Abstain rather than guess: a wrong side is a visibly wrong colour.
         val outgoing = isOutgoingBubble(tv, mainLayoutId) ?: return 0
@@ -293,12 +322,30 @@ object BubbleColors {
                 else               -> look.leftDate
             }
         }
-        return when {
+        val own = when {
             isText && outgoing -> rightText
             isText             -> leftText
             isDate && outgoing -> rightDate
             else               -> leftDate
         }
+        if (own != 0 || !(if (outgoing) inkRight else inkLeft)) return own
+        val ink = glassBubbleInk(tv, outgoing)
+        if (ink == 0 || isText) return ink
+        // The time sits on the glass only beside message text; over media or a sticker it keeps WhatsApp's colour.
+        return if (timeOnText(tv, mainLayoutId, messageTextId)) GlassInk.time(ink) else 0
+    }
+
+    /** True when [date]'s row shows its message text, so the time sits on the bubble's glass. */
+    private fun timeOnText(date: View, mainLayoutId: Int, messageTextId: Int): Boolean {
+        if (messageTextId == 0) return false
+        var node: View? = date.parent as? View
+        var i = 0
+        while (node != null && i < MAX_PARENT_WALK) {
+            if (node.id == mainLayoutId) return node.findViewById<View>(messageTextId)?.visibility == View.VISIBLE
+            node = node.parent as? View
+            i++
+        }
+        return false
     }
 
     /** `app:id/status`, the delivery tick. Resolved in [hookBubbleTextColors]. */

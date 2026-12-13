@@ -31,6 +31,12 @@ object ActivityLifecycle {
     /** Activities whose created-clients have run; weak so a finished Activity leaves no trace. */
     private val createdDone: MutableSet<Activity> = Collections.newSetFromMap(WeakHashMap())
 
+    /** Activities paused and not resumed since; weak like the set above, and locked so any thread may ask. */
+    private val paused: MutableSet<Activity> = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+    /** True from [a]'s pause to its next resume: another page is opening over it, or covers it. */
+    fun isPaused(a: Activity): Boolean = paused.contains(a)
+
     /** Runs [action] once per Activity at its first resume: after the host's onPostCreate, before the first traversal. */
     fun onCreated(name: String, action: (Activity) -> Unit) {
         created.add(Client(name, action))
@@ -60,15 +66,20 @@ object ActivityLifecycle {
                     }
                 }
                 override fun onActivityResumed(a: Activity) {
+                    paused.remove(a)
                     // Never post from onCreate: a post before attach runs after the first frame, and the panes miss the wallpaper.
                     if (createdDone.add(a)) dispatch(created, a)
                     dispatch(resumed, a)
                 }
                 override fun onActivityStarted(a: Activity) {}
-                override fun onActivityPaused(a: Activity) {}
+                override fun onActivityPaused(a: Activity) {
+                    paused.add(a)
+                }
                 override fun onActivityStopped(a: Activity) {}
                 override fun onActivitySaveInstanceState(a: Activity, out: Bundle) {}
-                override fun onActivityDestroyed(a: Activity) {}
+                override fun onActivityDestroyed(a: Activity) {
+                    paused.remove(a)
+                }
             })
             XposedBridge.log("[$TAG] activity callbacks registered")
             HookLog.arm("lifecycle/activity")

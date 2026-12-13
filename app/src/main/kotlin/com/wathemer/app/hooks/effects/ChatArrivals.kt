@@ -7,6 +7,7 @@ import android.widget.BaseAdapter
 import android.widget.ListAdapter
 import android.widget.ListView
 import com.wathemer.app.hooks.HookLog
+import com.wathemer.app.util.WaClassNames
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import java.lang.ref.WeakReference
@@ -20,7 +21,6 @@ internal object ChatArrivals {
         fun onArrived(list: ListView, msg: Any, label: String, near: Boolean)
     }
 
-    private const val CONVERSATION_LIST = "com.whatsapp.conversation.ConversationListViewImpl"
     private const val IMMUTABLE_LIST = "com.google.common.collect.ImmutableList"
 
     /** More messages than this added at once is a bulk delivery, not someone typing. */
@@ -46,7 +46,7 @@ internal object ChatArrivals {
     fun list(): ListView? = chatList?.get()
 
     /** True for the list a conversation shows its messages in. */
-    fun isChatList(v: View): Boolean = v.javaClass.name == CONVERSATION_LIST
+    fun isChatList(v: View): Boolean = WaClassNames.isNamed(v.javaClass.name, WaClassNames.CONVERSATION_LIST)
 
     /** The row of the newest message, or null when it is off screen; positions count the footers, which come after the messages. */
     fun newestRow(lv: ListView): View? {
@@ -71,7 +71,7 @@ internal object ChatArrivals {
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val list = param.thisObject as? ListView ?: return
-                    if (list.javaClass.name != CONVERSATION_LIST) return
+                    if (!isChatList(list)) return
                     val adapter = param.args[0] as? ListAdapter ?: return
                     runCatching { watch(list, adapter) }.onFailure { failOnce("arrivals/watch", it) }
                 }

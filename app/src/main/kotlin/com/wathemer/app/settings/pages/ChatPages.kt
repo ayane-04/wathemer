@@ -78,6 +78,7 @@ fun ChatIncomingPage() {
             colourRow(Setting.INCOMING_MESSAGE_TEXT, Prefs.BUBBLE_LEFT_TEXT, prefs.text)
             colourRow(Setting.INCOMING_TIMESTAMP, Prefs.BUBBLE_LEFT_DATE, prefs.text)
         }
+        note("glass") { glassBubbleNote(prefs)?.let { NoteRow(it) } }
     }
 }
 
@@ -91,6 +92,7 @@ fun ChatOutgoingPage() {
             colourRow(Setting.OUTGOING_MESSAGE_TEXT, Prefs.BUBBLE_RIGHT_TEXT, prefs.text)
             colourRow(Setting.OUTGOING_TIMESTAMP, Prefs.BUBBLE_RIGHT_DATE, prefs.text)
         }
+        note("glass") { glassBubbleNote(prefs)?.let { NoteRow(it) } }
     }
 }
 
@@ -159,11 +161,25 @@ fun ChatQuotePage() {
 fun ChatMiscPage() {
     val host = LocalPageHost.current
     val prefs = host.prefs
+    val backdrop = rememberPref({ prefs.photoViewerBackdrop }, { prefs.photoViewerBackdrop = it })
+    val plates = rememberPref({ prefs.barPlates }, { prefs.barPlates = it })
     TonalPage(Screen.ChatMisc, preview = { PagePreview(WaPreviewKind.ChatMisc, host.snapshot) }) {
         group {
             colourRow(Setting.MISC_FORWARDED_LABEL, Prefs.FORWARDED_LABEL_COLOR, prefs.text)
             colourRow(Setting.MISC_MEDIA_CAPTION, Prefs.MEDIA_CAPTION_COLOR, prefs.text)
             colourRow(Setting.MISC_LINK_COLOUR, Prefs.LINK_COLOR, prefs.primary)
+        }
+        // Its own card: it is about the photo viewer, not the chat's colours, and needs neither glass nor a wallpaper.
+        group {
+            switchRow(Setting.MISC_PHOTO_VIEWER_BACKDROP, checked = { backdrop.value }, onCheckedChange = { backdrop.set(it) })
+        }
+        // With glass the bars always take the glass capsule, so this one only speaks without it.
+        group {
+            switchRow(
+                Setting.MISC_BAR_PLATES, checked = { plates.value }, onCheckedChange = { plates.set(it) },
+                note = { if (prefs.glassEnabled) "Liquid Glass gives these bars its own capsule" else null },
+                enabled = { !prefs.glassEnabled },
+            )
         }
     }
 }

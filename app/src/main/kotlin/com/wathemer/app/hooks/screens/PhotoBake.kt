@@ -17,6 +17,7 @@ import de.robv.android.xposed.XposedBridge
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 
 /** WhatsApp's own squircle outline, so anything we draw for a squircle photo is the same shape. */
@@ -58,7 +59,7 @@ internal object PhotoBake {
     private const val LOADER_ANCHOR = "contactPhotos/attempting to display invalid size="
     private const val ROUNDING_ANCHOR = "bitmaputils/getRoundedCornerBitmap"
     private const val LOADER_KEY = "screens_photo_loader_v1"
-    private const val ROUNDING_KEY = "screens_photo_rounding_v1"
+    private const val ROUNDING_KEY = "screens_photo_rounding_v2"
     private const val LOG = "screens/photoBake"
     private const val LOG_PHONEBOOK = "screens/photoBake/phonebook"
 
@@ -121,7 +122,8 @@ internal object PhotoBake {
     /** The phone book path rounds through a routine with no squircle, so a squircle radius is given its own bake. */
     private fun hookPhonebook(app: Application) {
         val m = Deobfuscator.loadUniqueMethod(app, app.classLoader, ROUNDING_KEY) { b ->
-            b.findMethod(FindMethod.create().matcher(MethodMatcher.create().addUsingString(ROUNDING_ANCHOR))).toList()
+            // Case ignored: builds spell the anchor with and without capitals.
+            b.findMethod(FindMethod.create().matcher(MethodMatcher.create().addUsingString(ROUNDING_ANCHOR, StringMatchType.Contains, true))).toList()
         }
         val shape: List<Class<*>> = listOf(Bitmap::class.java, java.lang.Float.TYPE, Int::class.javaPrimitiveType!!)
         if (m == null || !Modifier.isStatic(m.modifiers) || m.returnType != Bitmap::class.java || m.parameterTypes.toList() != shape) {

@@ -4,7 +4,7 @@ package com.wathemer.app.glass
 import android.graphics.Bitmap
 import android.graphics.Matrix
 
-/** One window's wallpaper choice: the chat entry's stamp, or 0 for the global wallpaper. */
+/** One window's wallpaper choice: the chat entry's stamp, 0 for the global wallpaper, or below 0 for WhatsApp's own. */
 class WallpaperLook(val stamp: Int, val dim: Int, val blur: Int) {
     val global: Boolean get() = stamp == 0
 
@@ -14,6 +14,12 @@ class WallpaperLook(val stamp: Int, val dim: Int, val blur: Int) {
     override fun hashCode(): Int = (stamp * 31 + dim) * 31 + blur
 
     override fun toString(): String = "stamp=$stamp dim=$dim blur=$blur"
+}
+
+/** A wallpaper drawable that holds no bitmap of its own hands the glass a still copy of what it draws. */
+interface WallpaperStill {
+    /** A smaller copy of what it draws over a [width] by [height] view, kept until that changes; null when none can be made. */
+    fun still(width: Int, height: Int): Bitmap?
 }
 
 /** The pre-blurred copies one wallpaper ImageView hands the glass, plus that view's placement; holds the bitmap, never the view. */

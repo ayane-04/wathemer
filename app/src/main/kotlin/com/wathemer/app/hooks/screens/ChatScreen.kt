@@ -12,6 +12,7 @@ import com.wathemer.app.hooks.HookLog
 import com.wathemer.app.hooks.glass.IOS_STYLE
 import com.wathemer.app.hooks.glass.activityOf
 import com.wathemer.app.hooks.glass.dp
+import com.wathemer.app.hooks.glass.inEditMessage
 import com.wathemer.app.hooks.glass.keepStockPadding
 import com.wathemer.app.hooks.glass.sendColored
 import com.wathemer.app.hooks.glass.tagKey
@@ -90,6 +91,7 @@ internal object ChatScreen {
         if (cornersSoft) HookLog.arm(ARM_CORNERS)
         // After the arms: a resolver that finds nothing records its skip over the armed entry.
         ChatScreenInput.resolve(app)
+        if (!ScreenOpts.glass) ScreensPlainChat.install(app)
     }
 
     /** True in the conversation Activity; the status reply sheet and Send money borrow the chat's footer id and keep the stock shapes. */
@@ -115,6 +117,8 @@ internal object ChatScreen {
 
     fun noteName() = hit(HIT_NAME, ARM_NAME)
 
+    fun noteSend() = hit(HIT_SEND, ARM_SEND)
+
     // ── Header ──
     /** Back and the actions as their own glass pieces over a live band; Off draws this under New Glass Style. */
     fun splitHeader(): Boolean = if (header == OFF) IOS_STYLE else header == SPLIT
@@ -132,12 +136,15 @@ internal object ChatScreen {
     fun centredName(): Boolean = nameCentred
 
     // ── Send ──
-    /** The send pane's corner in px for a pane [h] tall, in the chat with an uncoloured send button; negative keeps the pill's own. */
+    /** The send pane's corner in px for a pane [h] tall, in the chat or its edit screen with an uncoloured send button; negative keeps the pill's own. */
     fun sendCorner(footer: View, h: Int): Float {
-        if (!sendRounded || sendColored || !inChat(footer)) return -1f
+        if (!sendRounded || sendColored || !(inChat(footer) || inEditMessage(footer))) return -1f
         hit(HIT_SEND, ARM_SEND)
         return h * SEND_CORNER_FRACTION
     }
+
+    /** The rounded square's corner in px for a send disc [h] tall, the same share of the side the glass pane takes. */
+    fun sendCornerPx(h: Int): Float = h * SEND_CORNER_FRACTION
 
     // ── Bubbles ──
     /** The glass bubble radius in dp; [base] is the default. */
@@ -165,6 +172,9 @@ internal object ChatScreen {
         lv.dividerHeight = want
         hit(HIT_SPACING, ARM_SPACING)
     }
+
+    /** True when [list] needs no write: roomy spacing is off, or its blank gap is in place. */
+    fun spaced(list: ListView): Boolean = !spaceRoomy || (list.divider == null && list.dividerHeight == list.dp(ROOMY_GAP_DP).roundToInt())
 
     // ── Date ──
     /** The date label's fill goes and its stock padding stays, so the row keeps its height; false leaves the view to the glass pill. */

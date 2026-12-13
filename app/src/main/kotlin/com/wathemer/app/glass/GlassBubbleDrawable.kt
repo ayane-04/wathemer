@@ -3,6 +3,7 @@ package com.wathemer.app.glass
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorFilter
+import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -20,10 +21,10 @@ class GlassBubbleDrawable(
     private val rimWidth: Float,
     /** The row's window wallpaper record: the bitmap, its screen matrix and the dim still to paint, read per draw. */
     private val source: (View) -> WallpaperRecord?,
-    /** The row being drawn: the only live route to a screen position; callback and canvas matrix are dead. */
+    /** The row being drawn: the only live route to a screen position; the callback is null and the canvas matrix carries none. */
     private val rowProvider: () -> View?,
-    /** Hands the row, its bubble's raw bounds and the flags to the hook that feeds the list's bubble layer. */
-    private val report: (View, Rect, Int) -> Unit,
+    /** Hands the row, its bubble's raw bounds, the flags and whether WhatsApp draws it mirrored to the hook that feeds the list's bubble layer. */
+    private val report: (View, Rect, Int, Boolean) -> Unit,
     /** True when the list's own layer draws this row's bubble, so this draws nothing. */
     private val listDraws: (View) -> Boolean,
     /** GlassBubblePane.FLAG_* bits; fresh per factory call, so it is per-message state the layer cannot hold. */
@@ -36,6 +37,10 @@ class GlassBubbleDrawable(
     private val ios: ((View) -> IosRecipe?)? = null,
     /** Cuts the clamped rect to the content a framed row shows edge to edge, given the row, the raw bounds and the rect; true for a framed row, whose corners are all round. */
     private val fit: ((View, Rect, RectF) -> Boolean)? = null,
+    /** This side's own colour; null keeps [tint]. */
+    private val colour: BubbleColour? = null,
+    /** False where the row's chat keeps the shared tint; asked once, since a drawable serves one chat's rows. */
+    private val colourHere: ((View) -> Boolean)? = null,
 ) : Drawable() {
 
     companion object {
@@ -47,6 +52,18 @@ class GlassBubbleDrawable(
 
         fun sharedPainter(density: Float): BubbleGlassPainter =
             painters.getOrPut(density) { BubbleGlassPainter(density) }
+
+        /** Main thread only, like every draw: the matrix of the draw in progress. */
+        private val ctm = Matrix()
+        private val ctmValues = FloatArray(9)
+
+        /** True when the canvas mirrors this draw, as WhatsApp's row does for some bubbles. */
+        @Suppress("DEPRECATION")
+        private fun mirrored(canvas: Canvas): Boolean {
+            canvas.getMatrix(ctm)
+            ctm.getValues(ctmValues)
+            return ctmValues[Matrix.MSCALE_X] < 0f
+        }
 
         /** A bubble's rect inside its row, both ends clamped and inset so overhanging grouped bubbles do not draw two rims through each other. */
         fun clamp(b: Rect, rowHeight: Int, insetX: Float, insetY: Float, out: RectF) {
@@ -70,6 +87,10 @@ class GlassBubbleDrawable(
     private val insetX = rimWidth
     private val insetY = 2f * density
     private var ownMask: MaskRef? = null
+    private var colourAsked = false
+    private var colourKept = false
+    private val axisBuf = FloatArray(4)
+    private val parentAt = IntArray(2)
 
     override fun draw(canvas: Canvas) {
         // Guarded whole: this runs inside WhatsApp's draw pass, and anything that escapes takes the traversal down.
@@ -92,7 +113,7 @@ class GlassBubbleDrawable(
         // Report first, whether or not this draws: the only moment the bubble's rect inside its row is observable.
         if (row != null) {
             reported.set(b)
-            report(row, reported, flag)
+            report(row, reported, flag, mirrored(canvas))
         }
         // Skip a row the list's layer draws, or the material doubles; asked per row, since Message info's row is not one of the layer's.
         if (row != null && listDraws(row)) return
@@ -128,8 +149,9 @@ class GlassBubbleDrawable(
             radiiBuf[3] = rr
             radii = radiiBuf
         }
+        val col = if (row != null) colourOf(row) else null
         painter.paint(
-            canvas, clip, params, tint(), bmp,
+            canvas, clip, params, col?.from ?: tint(), bmp,
             if (bmp != null) rec.bubblePlacement else null,
             screenX = screenX, screenY = screenY,
             dim = rec?.bubbleDim ?: 0f, rimColor = rimColor, rimWidth = rimWidth,
@@ -139,7 +161,31 @@ class GlassBubbleDrawable(
             // Rasterised on this thread, so built only where a program will read it.
             mask = if (bmp != null && painter.shapesMasks(params.ios != null)) maskAt(b) else null,
             rec = rec,
+            iosTint = col?.from ?: 0,
+            tint2 = col?.to ?: 0,
+            tintAxis = if (col != null && col.gradient && row != null) axisOf(col, row, screenX, screenY) else null,
         )
+    }
+
+    /** The colour this bubble takes; the first row's answer stands for the drawable's life. */
+    private fun colourOf(row: View): BubbleColour? {
+        val c = colour ?: return null
+        if (!colourAsked) {
+            colourAsked = true
+            colourKept = colourHere?.invoke(row) ?: true
+        }
+        return if (colourKept) c else null
+    }
+
+    /** A gradient's axis across this bubble, or across its list's content box when it is fixed to the screen. */
+    private fun axisOf(c: BubbleColour, row: View, sx: Float, sy: Float): FloatArray {
+        val list = row.parent as? View
+        if (!c.screen || list == null) return c.axisInto(axisBuf, sx, sy, clip.width(), clip.height())
+        list.getLocationOnScreen(parentAt)
+        val w = (list.width - list.paddingLeft - list.paddingRight).toFloat()
+        val h = (list.height - list.paddingTop - list.paddingBottom).toFloat()
+        if (w < 1f || h < 1f) return c.axisInto(axisBuf, parentAt[0].toFloat(), parentAt[1].toFloat(), list.width.toFloat(), list.height.toFloat())
+        return c.axisInto(axisBuf, (parentAt[0] + list.paddingLeft).toFloat(), (parentAt[1] + list.paddingTop).toFloat(), w, h)
     }
 
     /** The field for these bounds, rebuilt only when the size changes. */

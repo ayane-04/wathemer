@@ -56,7 +56,9 @@ internal object MockState {
 
         Prefs.KEY_GLASS_ENABLED to true,
         Prefs.KEY_GLASS_IOS_STYLE to true,
+        Prefs.KEY_GLASS_TAB_CARDS to true,
         Prefs.KEY_GLASS_IMMERSIVE_NAV to false,
+        Prefs.KEY_GLASS_BUBBLE_TINT to false,
         Prefs.KEY_GLASS_BLUR to 9,
         Prefs.KEY_GLASS_TINT to 8,
         Prefs.KEY_GLASS_HUED_TINT to true,
@@ -113,7 +115,10 @@ internal fun PreviewHost(stack: List<Screen> = listOf(Screen.CategoryList), cont
     val prefs = remember { Prefs(MemoryPrefs(MockState.map), context, moduleStoreActive = false) }
     val wallpaper = remember { decodeFixture(MockState.WALLPAPER_PATH) }
     // The card's flag is process-wide, so each preview starts from the mockup's state: the card showing.
-    remember { UiFlags.movedDismissed.value = false }
+    remember {
+        UiFlags.movedDismissed.value = false
+        UiFlags.screensMovedDismissed.value = false
+    }
     TonalTheme {
         CompositionLocalProvider(LocalPreviewWallpaper provides wallpaper) {
             ThemeSnapshotHost(prefs) {

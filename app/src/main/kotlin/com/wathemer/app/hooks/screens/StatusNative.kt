@@ -1,4 +1,4 @@
-// WhatsApp's own Chats status strip: switched on by forcing its server gate, then seated against our card.
+// WhatsApp's own Chats status strip: switched on by forcing its server gate, then, with glass, seated against our card.
 package com.wathemer.app.hooks.screens
 
 import android.app.Application
@@ -81,8 +81,8 @@ internal object StatusNative {
             },
         )
         hookAds(app, gate)
-        // The strip's own list: the Updates tab's cards row carries the same id, but has no chats page above it.
-        val statusListId = app.resources.waId("status_list", app.packageName)
+        // Only glass seats the strip; its list's id is shared by the Updates tab's cards row, which has no chats page above it.
+        val statusListId = if (ScreenOpts.glass) app.resources.waId("status_list", app.packageName) else 0
         if (statusListId != 0) {
             ViewThemeDispatcher.onId(statusListId) { v ->
                 try {
@@ -93,7 +93,7 @@ internal object StatusNative {
             }
         }
         HookLog.arm("screens/statusNative", "${gate.declaringClass.name}#${gate.name}")
-        HookLog.arm("screens/statusNative/seat")
+        if (ScreenOpts.glass) HookLog.arm("screens/statusNative/seat")
     }
 
     /** The ads gate has the strip's gate as one term, so where that was forced on, the ads gate is put back to false. */
@@ -139,6 +139,16 @@ internal object StatusNative {
         if (root.getTag(seatTag) != null) return
         root.setTag(seatTag, true)
         Seat(page, host, root).arm()
+    }
+
+    /** True for a view inside WhatsApp's own strip on [host]'s page, whose pill carries its own copy of the wallpaper. */
+    fun onOwnPill(v: View, host: View): Boolean {
+        var p: View? = v
+        while (p != null && p !== host) {
+            if (p.getTag(seatTag) != null) return true
+            p = p.parent as? View
+        }
+        return false
     }
 
     private fun failOnce(t: Throwable) {

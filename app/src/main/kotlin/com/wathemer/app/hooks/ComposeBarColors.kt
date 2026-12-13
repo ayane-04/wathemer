@@ -7,6 +7,9 @@ import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -15,15 +18,27 @@ import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.icons.IconPack
 import com.wathemer.app.hooks.icons.IconPackRuntime
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 
 private const val TAG = "WaThemer.ComposeBar"
 
+private const val BAR_FILL = "fills/input_layout"
+
+private const val SEND_FILL = "fills/send_container"
+
+private const val SCHEDULE_TINT = "tint/scheduleSend"
+
+private const val WDS_BUTTON = "com.whatsapp.ui.wds.components.button.WDSButton"
+
 object ComposeBarColors {
 
     private val xprefs: ModulePrefs.WtPrefs by lazy { ModulePrefs.open() }
+
+    /** The send button's gradient, read at install; null while solid or under Liquid Glass. */
+    private var sendGrad: FillGradient? = null
 
     fun install(app: Application) {
         xprefs.reload()
@@ -32,6 +47,8 @@ object ComposeBarColors {
         val sendBg    = xprefs.getInt(Prefs.COMPOSE_SEND_BG, 0)
         val sendIcon  = xprefs.getInt(Prefs.COMPOSE_SEND_ICON, 0)
         val iconTint  = xprefs.getInt(Prefs.COMPOSE_ICON_TINT, 0)
+        val barGrad = GradientFills.read(xprefs, Prefs.COMPOSE_BAR_BG)
+        sendGrad = GradientFills.read(xprefs, Prefs.COMPOSE_SEND_BG)
 
         val pack = IconPackRuntime.pack(app)
         // A chat theme can carry any of the tokens, so with Chat themes on each surface is armed and asks its chat.
@@ -77,10 +94,40 @@ object ComposeBarColors {
             )
         }
 
+        // ── The bar's gradient: WhatsApp sets its shape again on focus, so each shape is swapped for the gradient as it is set ──
+        if (barGrad != null && inputLayoutId != 0) {
+            XposedHelpers.findAndHookMethod(
+                View::class.java, "setBackgroundDrawable", Drawable::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        val v = p.thisObject as? View ?: return
+                        // Nearly every view is not the bar, so the id answers before anything else is read.
+                        if (v.id != inputLayoutId) return
+                        val incoming = barShape(p.args[0] as? Drawable) ?: return
+                        // A view still being built has no parent, and only its parents tell the home search's bar apart.
+                        if (v.parent == null || isHomeActivitySearchBar(v, res) || ChatThemes.owner(v) != null) return
+                        p.args[0] = GradientFill.like(barGrad, incoming) ?: return
+                        HookLog.hit(BAR_FILL)
+                    }
+                },
+            )
+            HookLog.arm(BAR_FILL, barGrad.toString())
+        }
+
         // ── Bar bg ── (attach-time + global setBackground hook above)
         if (inputLayoutId != 0) {
             ViewThemeDispatcher.onId(inputLayoutId) { v ->
                 if (isHomeActivitySearchBar(v, res)) return@onId
+                // A chat whose theme answers keeps its solid colour; a shape that is no rectangle or oval keeps the first colour.
+                if (barGrad != null && ChatThemes.owner(v) == null) {
+                    if (v.background is GradientFill) return@onId
+                    val fill = GradientFill.like(barGrad, barShape(v.background))
+                    if (fill != null) {
+                        v.background = fill
+                        HookLog.hit(BAR_FILL)
+                        return@onId
+                    }
+                }
                 val filter = barOf(v) ?: return@onId
                 val bg = v.background ?: return@onId
                 bg.mutate()
@@ -121,6 +168,7 @@ object ComposeBarColors {
             for (id in listOf(sendActionId, sendContainerId)) {
                 if (id == 0) continue
                 ViewThemeDispatcher.onId(id) { v ->
+                    if (fillSend(v, v.background)) return@onId
                     val filter = sendOf(v) ?: return@onId
                     val bg = v.background ?: return@onId
                     bg.mutate()
@@ -160,8 +208,37 @@ object ComposeBarColors {
             }
         }
 
+        // ── The two-row composer's schedule-send button draws its own icon, so it takes the tint as it styles its content ──
+        if (iconTint != 0 || chat) hookScheduleSend(app, sideIconTint)
+
         // ── The pack's input-bar glyphs; a template still takes the tint tokens, a colour glyph keeps its own colours ──
         if (pack != null) installCustomEntryIcons(app, pack)
+    }
+
+    /** The button is a WDSButton, which paints its icon in the colour it is styled with, so that colour is swapped for the side icon tint. */
+    private fun hookScheduleSend(app: Application, tint: ColorStateList?) {
+        // Not waId: only some builds have the button, so a miss is not a lost anchor.
+        val id = runCatching { app.resources.getIdentifier("composer_schedule_send_button", "id", app.packageName) }.getOrDefault(0)
+        if (id == 0) {
+            HookLog.skip(SCHEDULE_TINT, "this WhatsApp has no composer_schedule_send_button")
+            return
+        }
+        val cls = WaIds.clazz(app.classLoader, WDS_BUTTON, "schedule send tint") ?: return
+        runCatching {
+            XposedHelpers.findAndHookMethod(
+                cls, "setupContentStyle", ColorStateList::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        val v = p.thisObject as? View ?: return
+                        if (v.id != id) return
+                        val look = ChatThemes.owner(v)
+                        p.args[0] = (if (look != null) look.iconTintList else tint) ?: return
+                        HookLog.hit(SCHEDULE_TINT)
+                    }
+                },
+            )
+            HookLog.arm(SCHEDULE_TINT, "composer_schedule_send_button")
+        }.onFailure { HookLog.fail(SCHEDULE_TINT, it) }
     }
 
     // WA entry-button id -> pack slots, the first the pack has.
@@ -211,12 +288,35 @@ object ComposeBarColors {
                 bg.colorFilter = filter
             }
             (id == sendActionId || id == sendContainerId) && id != 0 -> {
+                if (fillSend(v, bg)) return
                 val filter = sendOf(v) ?: return
                 bg.mutate()
                 bg.colorFilter = filter
             }
         }
     }
+
+    /** The send circle's gradient inside WhatsApp's own ripple, so a press still ripples; false leaves the button to the solid filter. */
+    private fun fillSend(v: View, bg: Drawable?): Boolean {
+        val g = sendGrad ?: return false
+        val ripple = bg as? RippleDrawable ?: return false
+        if (ChatThemes.owner(v) != null) return false
+        for (i in 0 until ripple.numberOfLayers) if (ripple.getDrawable(i) is GradientFill) return true
+        // Mutated before the swap, as every write into a drawable of WhatsApp's is.
+        ripple.mutate()
+        for (i in 0 until ripple.numberOfLayers) {
+            if (ripple.getId(i) == android.R.id.mask) continue
+            val fill = GradientFill.like(g, ripple.getDrawable(i)) ?: continue
+            ripple.setDrawable(i, fill)
+            ripple.invalidateSelf()
+            HookLog.hit(SEND_FILL)
+            return true
+        }
+        return false
+    }
+
+    /** The bar's shape, bare or in WhatsApp's wrapper; the fill replaces both, so a gradient never mirrors in a right-to-left language. */
+    private fun barShape(d: Drawable?): GradientDrawable? = d as? GradientDrawable ?: (d as? DrawableWrapper)?.drawable as? GradientDrawable
 
     /** input_layout is shared with the Home search bar; the search variant sits under search_input_layout. */
     private fun isHomeActivitySearchBar(v: View, res: android.content.res.Resources): Boolean {

@@ -30,6 +30,7 @@ import com.wathemer.app.hooks.glass.DISPLACE_DP
 import com.wathemer.app.hooks.glass.bubbleBackdrop
 import com.wathemer.app.hooks.glass.bubblePlacement
 import com.wathemer.app.hooks.glass.dp
+import com.wathemer.app.hooks.glass.ensureBgHook
 import com.wathemer.app.hooks.glass.forceBg
 import com.wathemer.app.hooks.glass.glassTint
 import com.wathemer.app.hooks.glass.glassTintColor
@@ -175,6 +176,8 @@ internal object SettingsGroups {
             HookLog.arm("screens/settingsIcons")
             val iconId = res.waId("row_addon_start", pkg)
             if (iconId != 0) {
+                // Glass arms the interceptor that puts the tile back after WDSIcon sets its own shape; without glass this does.
+                if (!ScreenOpts.glass) ensureBgHook()
                 ViewThemeDispatcher.onId(iconId) { v -> dressIcon(v) }
                 keepGlyphWhite(app)
             } else {

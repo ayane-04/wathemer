@@ -9,7 +9,9 @@ import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
+import com.wathemer.app.hooks.glass.GlassEditMessage
 import com.wathemer.app.hooks.glass.MENU_SCRIM
+import com.wathemer.app.hooks.glass.inEditMessage
 import com.wathemer.app.hooks.glass.popupHooked
 import com.wathemer.app.hooks.waId
 import de.robv.android.xposed.XC_MethodHook
@@ -60,6 +62,13 @@ object WallpaperShellClearer {
 
     @Volatile
     private var interceptorInstalled = false
+
+    /** The colours a shell may wear; the interceptor adds the user's background. */
+    @Volatile
+    private var knownShells: Set<Int> = LITERAL_COLORS
+
+    /** True for an opaque shell colour; the Compose pages' fill takes the same test. */
+    fun isShellColor(c: Int): Boolean = ((c ushr 24) and 0xFF) == 0xFF && c in knownShells
 
     /** One-shot clear at inject. Must not be a layout listener, that causes a redraw loop; late shells go per-id. */
     fun clearKnownShells(activity: Activity, decor: ViewGroup) {
@@ -113,7 +122,7 @@ object WallpaperShellClearer {
             if (WallpaperImage.INSTANCE?.isWallpaperActive() != true) return@onView false
             val bg = v.background as? ColorDrawable ?: return@onView false
             if (bg.color in LITERAL_COLORS) {
-                v.setBackgroundColor(0)
+                if (!keepsFill(v)) v.setBackgroundColor(0)
                 return@onView false
             }
             // A pager page root is a shell whatever opaque colour it wears, and the Updates page's root carries no id.
@@ -121,7 +130,7 @@ object WallpaperShellClearer {
                 pagerIdTried = true
                 pagerId = v.resources.waId("pager", v.context.packageName)
             }
-            if (pagerId != 0 && (bg.color ushr 24) == 0xFF && (v.parent as? View)?.id == pagerId) {
+            if (pagerId != 0 && (bg.color ushr 24) == 0xFF && (v.parent as? View)?.id == pagerId && !ChatWallpapers.keepsStock(v)) {
                 v.setBackgroundColor(0)
                 XposedBridge.log("$TAG: pager page root cleared (#%08X)".format(bg.color))
             }
@@ -135,6 +144,7 @@ object WallpaperShellClearer {
         if (interceptorInstalled) return
         interceptorInstalled = true
         val shellColors = LITERAL_COLORS + userBgColor
+        knownShells = shellColors
 
         fun isOpaqueShellColor(c: Int): Boolean =
             ((c ushr 24) and 0xFF) == 0xFF && c in shellColors
@@ -145,6 +155,7 @@ object WallpaperShellClearer {
             val tag = view?.tag
             if (tag is String && tag.startsWith(WallpaperImage.TAG_PREFIX)) return false
             if (view != null && isPopupFill(view)) return false
+            if (view != null && keepsFill(view)) return false
             return true
         }
 
@@ -165,7 +176,9 @@ object WallpaperShellClearer {
                         if (!isShellFill(d)) return
                         if (gate(v)) {
                             p.args[0] = ColorDrawable(0)
-                        } else if (isPopupFill(v) && WallpaperImage.INSTANCE?.isWallpaperActive() == true) {
+                        } else if (isPopupFill(v) && WallpaperImage.INSTANCE?.isWallpaperActive() == true && !ChatWallpapers.keepsStock(v) &&
+                            !WallpaperImage.inPhotoViewer(v)
+                        ) {
                             // A popup keeps its dark panel, see-through like the glass menus.
                             p.args[0] = seeThrough(d)
                         }
@@ -177,9 +190,9 @@ object WallpaperShellClearer {
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(p: MethodHookParam) {
                         val v = p.thisObject as? View
-                        if (!gate(v)) return
+                        // The colour first: the gate may walk the view's context, and nearly every call is no shell colour.
                         val color = p.args[0] as Int
-                        if (isOpaqueShellColor(color)) {
+                        if (isOpaqueShellColor(color) && gate(v)) {
                             p.args[0] = 0
                         }
                     }
@@ -190,6 +203,11 @@ object WallpaperShellClearer {
             )
         }.onFailure { XposedBridge.log("$TAG: bg interceptor install failed: ${it.message}") }
     }
+
+    /** Fills that stand: all in a chat left to WhatsApp's look or in a photo viewer, and Edit message's over WhatsApp's dim unless the glass dresses it, its bar's always. */
+    private fun keepsFill(v: View): Boolean =
+        ChatWallpapers.keepsStock(v) || WallpaperImage.inPhotoViewer(v) ||
+            (inEditMessage(v) && (!GlassEditMessage.dressed || GlassEditMessage.isBar(v)))
 
     /** A popup floats over the wallpaper, so its fill is never a shell; with glass on, the glass replaces that fill. */
     private fun isPopupFill(v: View): Boolean {

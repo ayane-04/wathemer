@@ -1,4 +1,4 @@
-// Segmented filter chips: the chips become bare labels in one glass capsule, with a pill that slides to the selected one.
+// Segmented filter chips: the chips become bare labels in one capsule, glass or the chips' own colours, with a pill that slides to the selected one.
 package com.wathemer.app.hooks.screens
 
 import android.animation.ValueAnimator
@@ -10,6 +10,10 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.ShapeDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -64,6 +68,9 @@ internal object ChatsListChips {
 
     private val bareTag = tagKey("wathemer-chats-segment-bare")
 
+    /** On a chip, without glass: the last pill WhatsApp gave it, for the stand-down. */
+    private val stockTag = tagKey("wathemer-chats-segment-stock")
+
     /** On a chip: its outline paint's alpha before it was hidden, or [NO_OUTLINE] when it has none. */
     private val outlineTag = tagKey("wathemer-chats-segment-outline")
 
@@ -87,6 +94,9 @@ internal object ChatsListChips {
 
     /** True when no card sits behind the chips, so the capsule carries its own blurred wallpaper. */
     private var sampled = false
+
+    /** Without glass the capsule wears the chips' own colours and the chips get their own pills back. */
+    private val plain: Boolean get() = !ScreenOpts.glass
 
     /** False stands the option down: the row host's id is the only handle the chips have. */
     fun arm(res: Resources, pkg: String, rowHostId: Int, wallpaperUnderChips: Boolean): Boolean {
@@ -164,6 +174,21 @@ internal object ChatsListChips {
 
         private var lastY = Int.MIN_VALUE
 
+        // Without glass: the fills and the outline the chips' own pills showed, and the row's own background.
+        private var capFill = 0
+
+        private var pillFill = 0
+
+        private var pillKnown = false
+
+        private var unreadable = false
+
+        private var line = 0
+
+        private var lineWidth = 0f
+
+        private var own: Drawable? = null
+
         fun arm(host: ViewGroup) {
             hostRef = WeakReference(host)
             host.addOnAttachStateChangeListener(this)
@@ -198,17 +223,21 @@ internal object ChatsListChips {
             return true
         }
 
-        /** From the chip pass: scans the row at once, and dresses the "+" chip as a button while the capsule stands. */
+        /** From the chip pass: scans the row at once, and with glass dresses the "+" chip as a button while the capsule stands. */
         fun refresh(host: ViewGroup): Boolean {
             step(host)
             if (active) {
-                add?.let { chip ->
+                // Without glass the "+" chip keeps WhatsApp's own look beside the capsule.
+                if (!plain) add?.let { chip ->
                     showOutline(chip)
                     if (IOS_STYLE) iosChip(chip) else frost(chip, sampled = sampled)
                 }
             } else {
                 // A chip that left the capsule while hidden comes back through here, so no outline stays off for good.
-                for (i in 0 until host.childCount) host.getChildAt(i)?.let { showOutline(it) }
+                for (i in 0 until host.childCount) host.getChildAt(i)?.let {
+                    showOutline(it)
+                    if (plain) giveBack(it)
+                }
             }
             return active
         }
@@ -222,16 +251,22 @@ internal object ChatsListChips {
                     return
                 }
             }
+            // Without glass the capsule wears the chips' own colours, so it waits until the selected chip has shown its pill.
+            if (!active && plain && !noteColours()) return
             if (!active) activate(host)
             // A rebind makes WhatsApp set a chip's own pill back; before the frame is where to undo it.
             for (i in 0 until segCount) {
                 val chip = segs[i] ?: continue
                 val bare = bareOf(chip)
-                if (chip.background !== bare) chip.background = bare
+                if (chip.background !== bare) {
+                    if (plain) noteStock(chip)
+                    chip.background = bare
+                }
                 hideOutline(chip)
             }
             val bg = pills ?: return
             if (host.background !== bg) host.background = bg
+            if (plain) bg.plainColours(capFill, pillFill, line, lineWidth)
             // A capsule over bare wallpaper samples it by screen position, which a scroll moves without a redraw.
             if (sampled && !IOS_STYLE) {
                 host.getLocationOnScreen(at)
@@ -341,6 +376,11 @@ internal object ChatsListChips {
                 return
             }
             chip.setTag(outlineTag, paint.alpha)
+            // Without glass the capsule draws the chips' outline itself, in their colour and width.
+            if (plain) {
+                line = paint.color
+                lineWidth = paint.strokeWidth
+            }
             paint.alpha = 0
             chip.invalidate()
         }
@@ -383,20 +423,85 @@ internal object ChatsListChips {
         private fun activate(host: ViewGroup) {
             active = true
             if (pills == null) pills = SegmentedBackground(host)
+            if (plain && host.background !== pills) own = host.background
             HookLog.hit("screens/chatsList/chips", "capsule over $segCount chips")
         }
 
-        /** Back to pills: the capsule goes, and each chip gets its frost again. */
+        /** Back to pills: the capsule goes, and each chip gets its frost again, or without glass its own pill. */
         private fun standDown(host: ViewGroup) {
             active = false
-            pills?.let { if (host.background === it) host.background = null }
+            pills?.let { if (host.background === it) host.background = if (plain) own else null }
             pills?.stop()
             for (i in 0 until host.childCount) host.getChildAt(i)?.let { showOutline(it) }
+            if (plain) {
+                for (i in 0 until host.childCount) host.getChildAt(i)?.let { giveBack(it) }
+                return
+            }
             for (i in 0 until segCount) {
                 val chip = segs[i] ?: continue
                 if (IOS_STYLE) iosChip(chip) else frost(chip, sampled = sampled)
             }
         }
+
+        /** The chips' own fills, read from those still in their pills; true once the selected chip's is known. */
+        private fun noteColours(): Boolean {
+            if (unreadable) return false
+            for (i in 0 until segCount) {
+                val chip = segs[i] ?: continue
+                if (chip.background !== chip.getTag(bareTag)) noteStock(chip)
+            }
+            if (unreadable) HookLog.skip("screens/chatsList/chips", "the selected chip's own fill cannot be read")
+            return pillKnown
+        }
+
+        /** Keeps a chip's own pill for the stand-down, and its fill: the selected chip's for the pill, any other's for the capsule. */
+        private fun noteStock(chip: View) {
+            val stock = chip.background ?: return
+            chip.setTag(stockTag, stock)
+            val fill = fillOf(stock)
+            val selected = chip.isSelected || chip.isActivated
+            if (fill == null) {
+                // A selected pill whose colour cannot be read now never will be, so the capsule stays off and WhatsApp's chips keep their look.
+                if (selected && !pillKnown) unreadable = true
+                return
+            }
+            if (selected) {
+                pillFill = fill
+                pillKnown = true
+            } else {
+                capFill = fill
+            }
+        }
+
+        /** A chip left bare gets back the pill WhatsApp gave it last. */
+        private fun giveBack(chip: View) {
+            if (chip.background !== chip.getTag(bareTag)) return
+            (chip.getTag(stockTag) as? Drawable)?.let { chip.background = it }
+        }
+    }
+
+    /** The colour a chip's own pill fills with, through its ripple and inset; null for a pill of another kind. */
+    private fun fillOf(d: Drawable): Int? {
+        var cur: Drawable? = d
+        var hops = 0
+        while (cur != null && hops < 4) {
+            when (cur) {
+                is ShapeDrawable -> return cur.paint.color
+                is GradientDrawable -> return cur.color?.defaultColor
+                is ColorDrawable -> return cur.color
+                is LayerDrawable -> cur = contentOf(cur)
+                is DrawableWrapper -> cur = cur.drawable
+                else -> return null
+            }
+            hops++
+        }
+        return null
+    }
+
+    /** A ripple's first layer that is not its mask, which is the pill it draws over. */
+    private fun contentOf(d: LayerDrawable): Drawable? {
+        for (i in 0 until d.numberOfLayers) if (d.getId(i) != android.R.id.mask) return d.getDrawable(i)
+        return null
     }
 
     /** The capsule and the selected pill, drawn behind the chips as the row's background. */
@@ -406,13 +511,15 @@ internal object ChatsListChips {
 
         private val density = host.resources.displayMetrics.density
 
-        private val ios = IOS_STYLE
+        private val flat = plain
+
+        private val ios = !flat && IOS_STYLE
 
         private val wallpaper: ((View) -> WallpaperRecord?)? = if (sampled) ({ v: View -> wallpaperRecordOf(v) }) else null
 
-        private val capsule = if (ios) null else frostFor(host, CHIP_ALPHA)
+        private val capsule = if (ios || flat) null else frostFor(host, CHIP_ALPHA)
 
-        private val pill = if (ios) null else frostFor(host, CHIP_ALPHA_SELECTED)
+        private val pill = if (ios || flat) null else frostFor(host, CHIP_ALPHA_SELECTED)
 
         private val iosColours = if (ios) iosChipColours(isNight(host)) else null
 
@@ -422,6 +529,20 @@ internal object ChatsListChips {
             style = Paint.Style.STROKE
             strokeWidth = maxOf(1f, density)
         }
+
+        // Without glass: the chips' own fills and outline, set when they change and never from draw, since a colour set is a hooked call.
+        private val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 0 }
+
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { alpha = 0 }
+
+        private val plainLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            alpha = 0
+        }
+
+        private val asked = IntArray(3)
+
+        private var askedWidth = -1f
 
         private var capL = 0f
 
@@ -469,6 +590,21 @@ internal object ChatsListChips {
         fun stop() {
             slide.cancel()
             progress = 1f
+        }
+
+        /** The capsule's and the pill's fills and their outline, as the chips' own pills showed them. */
+        fun plainColours(capFill: Int, pillFill: Int, line: Int, lineWidth: Float) {
+            val width = maxOf(1f, lineWidth)
+            if (asked[0] == capFill && asked[1] == pillFill && asked[2] == line && askedWidth == width) return
+            asked[0] = capFill
+            asked[1] = pillFill
+            asked[2] = line
+            askedWidth = width
+            capPaint.color = capFill
+            pillPaint.color = pillFill
+            plainLine.color = line
+            plainLine.strokeWidth = width
+            invalidateSelf()
         }
 
         /** Takes the row's boxes; a changed selection slides the pill, a move with no slide running jumps it. */
@@ -525,7 +661,7 @@ internal object ChatsListChips {
             if (capR - capL < 1f || capB - capT < 1f) return
             // Inside the row's draw pass: nothing may escape.
             try {
-                if (ios) drawFlat(canvas) else drawGlass(canvas, host)
+                if (flat) drawPlain(canvas) else if (ios) drawFlat(canvas) else drawGlass(canvas, host)
             } catch (t: Throwable) {
                 if (!loggedThrow) {
                     loggedThrow = true
@@ -565,6 +701,20 @@ internal object ChatsListChips {
                 val h = linePaint.strokeWidth / 2f
                 linePaint.color = line
                 canvas.drawRoundRect(l + h, t + h, r - h, b - h, radius - h, radius - h, linePaint)
+            }
+        }
+
+        private fun drawPlain(canvas: Canvas) {
+            plainRound(canvas, capL, capT, capR, capB, capPaint)
+            if (pillShown) plainRound(canvas, currentL(), toT, currentR(), toB, pillPaint)
+        }
+
+        private fun plainRound(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, fill: Paint) {
+            val radius = (b - t) / 2f
+            if (fill.alpha != 0) canvas.drawRoundRect(l, t, r, b, radius, radius, fill)
+            if (plainLine.alpha != 0) {
+                val h = plainLine.strokeWidth / 2f
+                canvas.drawRoundRect(l + h, t + h, r - h, b - h, radius - h, radius - h, plainLine)
             }
         }
 

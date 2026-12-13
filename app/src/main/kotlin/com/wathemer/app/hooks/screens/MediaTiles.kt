@@ -73,6 +73,8 @@ internal object MediaTiles {
                 if (frame.javaClass.name.endsWith("SquareFrameLayout")) runCatching { tile(frame) }.onFailure { logOnce("media tile threw: $it") }
             }
         }
+        // Without glass the chips and dates keep WhatsApp's own fills, which the frost would cover with a white film.
+        if (!ScreenOpts.glass) return
         val chipsId = res.waId("chip_layout", pkg)
         if (chipsId != 0) ViewThemeDispatcher.onId(chipsId) { v -> runCatching { chips(v) }.onFailure { logOnce("media chips threw: $it") } }
         val gridId = res.waId("grid", pkg)

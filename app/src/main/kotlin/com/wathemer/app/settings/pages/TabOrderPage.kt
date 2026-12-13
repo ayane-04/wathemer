@@ -1,4 +1,4 @@
-// The Tab order page: the home tabs in the order the bar will take, moved by dragging, and the two presets.
+// The Tab order page: the home tabs in the order the bar will take, moved by dragging, the two presets, and the You tab row.
 package com.wathemer.app.settings.pages
 
 import androidx.compose.foundation.Canvas
@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -44,6 +45,7 @@ import com.wathemer.app.settings.tonal.GroupScope
 import com.wathemer.app.settings.tonal.LocalPageHost
 import com.wathemer.app.settings.tonal.NoteRow
 import com.wathemer.app.settings.tonal.PrefValue
+import com.wathemer.app.settings.tonal.SideSwitch
 import com.wathemer.app.settings.tonal.TilePosition
 import com.wathemer.app.settings.tonal.TonalColors
 import com.wathemer.app.settings.tonal.TonalDims
@@ -59,21 +61,23 @@ import kotlin.math.roundToInt
 fun GlassTabOrderPage() {
     val prefs = LocalPageHost.current.prefs
     val stored = rememberPref({ prefs.glassTabOrder }, { prefs.glassTabOrder = it })
-    // An untouched order means iOS's under New Glass Style, so the list shows what the bar would show.
-    val order = remember { mutableStateListOf<TabOrder.Tab>().apply { addAll(TabOrder.shown(stored.value, prefs.glassIosStyle)) } }
+    val youTab = rememberPref({ prefs.glassYouTab }, { prefs.glassYouTab = it })
+    // An untouched order means iOS's under New Glass Style with the glass on, so the list shows what the bar would show.
+    val order = remember { mutableStateListOf<TabOrder.Tab>().apply { addAll(TabOrder.shown(stored.value, TabOrder.newStyle(prefs.glassEnabled, prefs.glassIosStyle))) } }
     TonalPage(Screen.GlassTabOrder) {
         block("tabs") { TabList(order) { write(stored, TabOrder.encode(order)) } }
         group {
             preset(Setting.TAB_ORDER_WHATSAPP, TabOrder.WHATSAPP) { pick(stored, order, TabOrder.WHATSAPP_OWN, TabOrder.WHATSAPP) }
             preset(Setting.TAB_ORDER_IOS, TabOrder.IOS) { pick(stored, order, TabOrder.encode(TabOrder.IOS), TabOrder.IOS) }
         }
-        note("works") { NoteRow("Works while Liquid Glass is on. Tabs your WhatsApp doesn't have are skipped.") }
+        block("youTab", settings = listOf(Setting.TAB_ORDER_YOU_TAB)) { YouTabChoice(youTab) }
+        note("skipped") { NoteRow("Tabs your WhatsApp doesn't have are skipped.") }
     }
 }
 
-/** The order as the Liquid Glass page lists it under its row. */
-internal fun tabOrderSummary(prefs: Prefs, newStyle: Boolean): String =
-    TabOrder.shown(prefs.glassTabOrder, newStyle).joinToString(", ") { it.title }
+/** The order as the Customize Screens page lists it under its row. */
+internal fun tabOrderSummary(prefs: Prefs): String =
+    TabOrder.shown(prefs.glassTabOrder, TabOrder.newStyle(prefs.glassEnabled, prefs.glassIosStyle)).joinToString(", ") { it.title }
 
 private fun GroupScope.preset(setting: Setting, tabs: List<TabOrder.Tab>, onClick: () -> Unit) {
     actionRow(setting, title = { setting.title }, summary = { tabs.joinToString(", ") { it.title } }, setting = setting, onClick = onClick)
@@ -88,6 +92,26 @@ private fun pick(stored: PrefValue<String>, order: SnapshotStateList<TabOrder.Ta
 /** Every write asks for a WhatsApp restart, so an unchanged value is not written. */
 private fun write(stored: PrefValue<String>, value: String) {
     if (stored.value != value) stored.set(value)
+}
+
+/** In the order of TabOrder's YOU_ values, which the pref stores. */
+private val YouTabLabels = listOf("Default", "Show", "Hide")
+
+private const val YouTabNote = "Default shows the tab with New Glass Style and leaves it to WhatsApp otherwise. " +
+    "WaEnhancer's \"New Settings Style\" option sets the same WhatsApp setting and may decide it when WaEnhancer is installed."
+
+/** WhatsApp's own You tab in one pill, with what else can set it written under it. */
+@Composable
+private fun YouTabChoice(youTab: PrefValue<Int>) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(TonalDims.GridGap)) {
+        Text(
+            Setting.TAB_ORDER_YOU_TAB.title,
+            style = TonalType.Heading,
+            modifier = Modifier.padding(start = TonalDims.HeadingStart, top = TonalDims.HeadingTop).semantics { heading() },
+        )
+        SideSwitch(YouTabLabels, youTab.value) { if (youTab.value != it) youTab.set(it) }
+        NoteRow(YouTabNote)
+    }
 }
 
 /** The tabs as one group of tiles; a tile moves by its handle, or by TalkBack's move actions. */

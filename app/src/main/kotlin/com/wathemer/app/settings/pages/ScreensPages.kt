@@ -48,6 +48,7 @@ import com.wathemer.app.settings.tonal.TonalType
 import com.wathemer.app.settings.tonal.pageRow
 import com.wathemer.app.settings.tonal.rememberFlash
 import com.wathemer.app.settings.tonal.rememberPref
+import com.wathemer.app.util.Redesign
 import com.wathemer.app.util.ScreenOptions
 
 /** Each screen page and the options it holds, in the order the list shows them. */
@@ -61,19 +62,32 @@ internal val ScreenAreas: List<Pair<Screen, ScreenOptions.Page>> = listOf(
     Screen.ScreensChatScreen to ScreenOptions.Page.ChatScreen,
 )
 
-private const val WorksNote = "Works while Liquid Glass is on."
-
 /** Shown under a page while one of its options is greyed out by another's choice. */
 private const val GreyedNote = "Greyed out options don't apply to the choice above them."
+
+/** Shown under a page while Cards behind lists is off and greys one of its choices. */
+private const val CardsNote = "Greyed out choices need Cards behind lists."
+
+/** Shown under a page while Liquid Glass is off and greys one of its choices. */
+private const val GlassNote = "Greyed out options need Liquid Glass."
+
+/** Shown under a page while WhatsApp's redesign has Settings on New and greys the choices built on the older contact picker. */
+private const val PickerNote = "Greyed out choices need WhatsApp's older contact picker, which WhatsApp's redesign > Settings > New replaces."
+
+/** Stands in for a screen's summary while Liquid Glass alone keeps all its options from acting. */
+private const val NeedsGlass = "Needs Liquid Glass"
 
 /** The search registry holds one entry per option, named from its key. */
 internal fun settingOf(option: ScreenOptions.Option): Setting =
     Setting.valueOf("SCREENS_" + option.key.removePrefix("screens_").uppercase())
 
-private fun changed(prefs: Prefs, option: ScreenOptions.Option): Boolean =
-    ScreenOptions.valid(option, prefs.screenOption(option.key, option.default)).let {
-        it != option.default && it != offTwin(option, prefs.glassIosStyle)
-    }
+/** What the rule reads besides the stored choices, taken from prefs once per page. */
+private class Switches(val glass: Boolean, val cards: Boolean, val settings: Redesign.Choice, val iosStyle: Boolean)
+
+private fun switchesOf(prefs: Prefs) = Switches(prefs.glassEnabled, prefs.glassTabCards, redesignChoice(prefs, Redesign.SETTINGS), prefs.glassIosStyle)
+
+private fun changed(prefs: Prefs, on: Switches, option: ScreenOptions.Option): Boolean =
+    ScreenOptions.changed(option, prefs.screenOption(option.key, option.default), on.glass, on.cards, on.settings, on.iosStyle)
 
 private fun changesLabel(count: Int): String? = when (count) {
     0 -> null
@@ -81,23 +95,29 @@ private fun changesLabel(count: Int): String? = when (count) {
     else -> "$count options changed"
 }
 
-/** How many of a page's options differ from WhatsApp's look; its row shows this in place of its summary. */
+/** How many of a page's options change its screen; its row shows this in place of its summary. */
 internal fun changesOnPage(prefs: Prefs, page: ScreenOptions.Page): String? =
-    changesLabel(ScreenOptions.onPage(page).count { changed(prefs, it) })
+    switchesOf(prefs).let { on -> changesLabel(ScreenOptions.onPage(page).count { changed(prefs, on, it) }) }
 
-/** The same count over every page, for the Customize Screens row on the Liquid Glass page. */
-internal fun changesInScreens(prefs: Prefs): String? = changesLabel(ScreenOptions.ALL.count { changed(prefs, it) })
+/** The same count over every page, for the Customize Screens row on the main page. */
+internal fun changesInScreens(prefs: Prefs): String? =
+    switchesOf(prefs).let { on -> changesLabel(ScreenOptions.ALL.count { changed(prefs, on, it) }) }
 
 @Composable
 fun GlassScreensPage() {
     val prefs = LocalPageHost.current.prefs
+    val on = switchesOf(prefs)
     TonalPage(Screen.GlassScreens) {
         group {
+            pageRow(Screen.GlassTabOrder, summary = { tabOrderSummary(prefs) })
+            pageRow(Screen.ScreensRedesign, summary = { redesignSummary(prefs) })
+        }
+        group {
             for ((screen, page) in ScreenAreas) {
-                pageRow(screen, summary = { changesOnPage(prefs, page) ?: screen.summary })
+                val needsGlass = ScreenOptions.pageNeedsGlass(page, on.glass, on.cards, on.settings)
+                pageRow(screen, summary = { if (needsGlass) NeedsGlass else changesOnPage(prefs, page) ?: screen.summary }, dimmed = { needsGlass })
             }
         }
-        note("works") { NoteRow(WorksNote) }
     }
 }
 
@@ -117,20 +137,28 @@ fun ScreensAreaPage(screen: Screen) {
     val greyed: (ScreenOptions.Option) -> Boolean = { o -> unmet(ScreenOptions.NEEDS[o]) }
     val cellGreyed: (ScreenOptions.Option, ScreenOptions.Choice) -> Boolean = { o, c -> unmet(ScreenOptions.CHOICE_NEEDS[o to c.id]) }
     val iosStyle = prefs.glassIosStyle
+    val on = switchesOf(prefs)
+    // The same rule the hooks give way by, so a greyed cell is one they set aside.
+    val lacks: (ScreenOptions.Option, ScreenOptions.Choice) -> ScreenOptions.Need? =
+        { o, c -> ScreenOptions.unmet(o, c.id, on.glass, on.cards, on.settings) }
+    val missing = options.flatMap { o ->
+        o.choices.filter { it.id != ScreenOptions.offTwin(o, iosStyle) }.mapNotNull { lacks(o, it) }
+    }.toSet()
     TonalPage(screen) {
         options.forEachIndexed { i, option ->
+            val stopped = ScreenOptions.blocker(option, on.glass, on.cards, on.settings) != null
             block(option.key, settings = listOf(settingOf(option))) {
-                OptionBlock(option, values[i], greyed(option), offTwin(option, iosStyle)) { c -> cellGreyed(option, c) }
+                OptionBlock(option, values[i], greyed(option) || stopped, ScreenOptions.offTwin(option, iosStyle)) { c ->
+                    cellGreyed(option, c) || lacks(option, c) != null
+                }
             }
         }
         note("greyed") { if (options.any { o -> greyed(o) || o.choices.any { c -> cellGreyed(o, c) } }) NoteRow(GreyedNote) }
-        note("works") { NoteRow(WorksNote) }
+        note("glass") { if (ScreenOptions.Need.GLASS in missing) NoteRow(GlassNote) }
+        note("cards") { if (ScreenOptions.Need.CARDS in missing) NoteRow(CardsNote) }
+        note("picker") { if (ScreenOptions.Need.OLD_PICKER in missing) NoteRow(PickerNote) }
     }
 }
-
-/** The choice that looks the same as Off in the glass style in use; the page leaves it out. */
-private fun offTwin(option: ScreenOptions.Option, iosStyle: Boolean): String? =
-    ScreenOptions.OFF_LOOK[option]?.let { if (iosStyle) it.second else it.first }
 
 private fun columnsOf(count: Int): Int = if (count <= 2 || count == 4) 2 else 3
 
@@ -199,7 +227,7 @@ private fun ChoicePicture(option: ScreenOptions.Option, choice: ScreenOptions.Ch
     val context = LocalContext.current
     val iosStyle = LocalPageHost.current.prefs.glassIosStyle
     // Off is the glass style's own look, so it shows the picture of the choice that look equals.
-    val look = if (choice.id == "off") offTwin(option, iosStyle) else null
+    val look = if (choice.id == "off") ScreenOptions.offTwin(option, iosStyle) else null
     val name = ScreenOptions.previewName(option, look ?: choice.id)
     val id = remember(name) { context.resources.getIdentifier(name, "drawable", context.packageName) }
     if (id != 0) {

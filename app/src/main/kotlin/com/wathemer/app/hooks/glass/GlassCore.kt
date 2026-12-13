@@ -17,6 +17,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -74,6 +75,9 @@ internal var SMALL_OPTICS = GlassDefaults.SMALL_OPTICS
 
 /** The selected chat row runs the bubble program over the selection copy. */
 internal var ROW_OPTICS = GlassDefaults.ROW_OPTICS
+
+/** The glass cards behind the Chats, Updates, Communities and Calls lists; off holds them and leaves the rows on the wallpaper. */
+internal var LIST_CARDS = GlassDefaults.LIST_CARDS
 
 /** The tab pages' cards run on under the floating nav, whose glass then shows the list beneath. */
 internal var IMMERSIVE_NAV = GlassDefaults.IMMERSIVE_NAV
@@ -299,7 +303,13 @@ internal fun loadGlassPrefs(): Boolean {
         p.reload()
         val k = Prefs
         enabled = p.getBoolean(k.KEY_GLASS_ENABLED, false)
-        if (!enabled) return@runCatching
+        // Tab order and Customize Screens act without glass too, so their values are read before the glass check.
+        TAB_ORDER = p.getString(k.KEY_GLASS_TAB_ORDER, TabOrder.FOLLOW_STYLE) ?: TabOrder.FOLLOW_STYLE
+        if (!enabled) {
+            // No glass, so no cards: never LIST_CARDS here, which still holds its default.
+            ScreenOpts.load(false, false) { key, def -> p.getString(key, def) ?: def }
+            return@runCatching
+        }
         IOS_STYLE = p.getBoolean(k.KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
         // New Glass Style greys these out, so the glass it still draws with WaThemer's programs takes the shipped values.
         fun glassInt(key: String, def: Int) = if (IOS_STYLE && key in k.NEW_STYLE_IGNORED) def else p.getInt(key, def)
@@ -322,11 +332,13 @@ internal fun loadGlassPrefs(): Boolean {
         ONE_BLUR = p.getBoolean(k.KEY_GLASS_ONE_BLUR, GlassDefaults.ONE_BLUR)
         SMALL_OPTICS = glassBool(k.KEY_GLASS_SMALL_OPTICS, GlassDefaults.SMALL_OPTICS)
         ROW_OPTICS = glassBool(k.KEY_GLASS_ROW_OPTICS, GlassDefaults.ROW_OPTICS)
-        IMMERSIVE_NAV = p.getBoolean(k.KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
+        LIST_CARDS = p.getBoolean(k.KEY_GLASS_TAB_CARDS, GlassDefaults.LIST_CARDS)
+        // The settings grey it out with the cards off: there is no card to run under the nav.
+        IMMERSIVE_NAV = LIST_CARDS && p.getBoolean(k.KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
         GLASS_BUBBLES = p.getBoolean(k.KEY_GLASS_BUBBLES, GlassDefaults.GLASS_BUBBLES)
         MEDIA_FRAME = ModulePrefs.mediaFrameOwns(p)
-        TAB_ORDER = p.getString(k.KEY_GLASS_TAB_ORDER, TabOrder.FOLLOW_STYLE) ?: TabOrder.FOLLOW_STYLE
-        ScreenOpts.load { key, def -> p.getString(key, def) ?: def }
+        // Below the LIST_CARDS read: above it the switch still holds its default, whatever is stored.
+        ScreenOpts.load(enabled, LIST_CARDS) { key, def -> p.getString(key, def) ?: def }
         GlassPopupMorph.enabled = p.getBoolean(k.KEY_GLASS_POPUP_MORPH, GlassDefaults.POPUP_MORPH)
         GlassParams.defaultDetail = glassInt(k.KEY_GLASS_EDGE_CLARITY, GlassDefaults.EDGE_CLARITY).coerceIn(0, 100) / 100f
         BackdropCapture.liveRim = glassBool(k.KEY_GLASS_LIVE_CLARITY, GlassDefaults.LIVE_CLARITY)
@@ -392,6 +404,9 @@ private val loggedOnce = Collections.synchronizedSet(HashSet<String>())
 // Volatile out of caution: the early resolve is posted to the main thread, and the draw path reads both without a lock.
 @Volatile private var glassTintResolved = false
 
+/** The global wallpaper's mean luma under its dim, 0 to 255, or -1 until the resolve; the bubble ink reads it. */
+@Volatile internal var glassBackdropLuma = -1f
+
 /** The shared pane tint: the resolved channel at the user's alpha. */
 internal val glassTintColor: Int get() = glassTint(TINT_ALPHA)
 
@@ -439,6 +454,7 @@ internal fun resolveGlassTintFrom(bmp: Bitmap, dim: Float) {
         }
     }
     val luma = (sum / n) * (1f - dim)
+    glassBackdropLuma = luma.toFloat()
 
     // Crossfade the channel, not the alpha: 110..150 luma slides through grey instead of snapping.
     val t = ((luma - 110.0) / 40.0).coerceIn(0.0, 1.0)
@@ -637,8 +653,15 @@ internal fun wallpaperUnderlay(anyView: View): List<View> = runCatching {
     listOfNotNull(
         root.findViewWithTag<View>("wt_wallpaper"),
         root.findViewWithTag<View>("wt_wallpaper_dim"),
-    ).also { resolveGlassTint(it) }
+    ).ifEmpty { lentWallpaper(root) }.also { resolveGlassTint(it) }
 }.getOrDefault(emptyList())
+
+/** The wallpaper and dim another window lent this one, Edit message's chat; empty for a window lent none. */
+private fun lentWallpaper(root: View): List<View> {
+    val image = root.getTag(wallpaperImageTag) as? ImageView ?: return emptyList()
+    if (image.parent == null) return emptyList()
+    return listOfNotNull(image, image.getTag(wallpaperDimTag) as? View)
+}
 
 /** Home's wallpaper views, the last resort of [wallpaperUnderlayOf]. */
 internal fun wallpaperUnderlayGlobal(): List<View> =
@@ -730,6 +753,29 @@ internal fun navLabelForPage(v: View): CharSequence? {
     val index = pageIndexOf(v)
     return if (index < 0) null else navLabel(index)
 }
+
+/** The home pager's current page and the page the bar gives tab [tabId], into [out]; false while either is unknown or the bar has no such tab. */
+internal fun homeTabPages(tabId: Int, out: IntArray): Boolean {
+    val holder = pagerHolderRef?.get() ?: return false
+    val nav = navBarRef?.get() ?: return false
+    return tabPages(holder, nav, tabId, out)
+}
+
+/** [homeTabPages] for a pager_holder and a bottom bar in hand. */
+internal fun tabPages(holder: View, nav: View, tabId: Int, out: IntArray): Boolean = runCatching {
+    val pagerId = holder.resources.waId("pager", holder.context.packageName)
+    val pager = (if (pagerId != 0) holder.findViewById<View>(pagerId) else null) ?: return@runCatching false
+    val current = currentItemOf(pager) ?: return@runCatching false
+    // A bar item's menu id is its tab id, and the menu runs in page order.
+    val menu = XposedHelpers.callMethod(nav, "getMenu") as? Menu ?: return@runCatching false
+    for (i in 0 until menu.size()) {
+        if (menu.getItem(i).itemId != tabId) continue
+        out[0] = current
+        out[1] = i
+        return@runCatching true
+    }
+    false
+}.getOrDefault(false)
 
 internal fun primaryTextColor(ctx: Context): Int {
     val a = ctx.obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary))

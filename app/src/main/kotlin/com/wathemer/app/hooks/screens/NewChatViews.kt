@@ -40,6 +40,7 @@ import com.wathemer.app.hooks.glass.dp
 import com.wathemer.app.hooks.glass.isNight
 import com.wathemer.app.hooks.glass.primaryTextColor
 import com.wathemer.app.hooks.waId
+import com.wathemer.app.util.PlainLook
 
 // ── Big title ──
 /** The picker's big title: WhatsApp's own toolbar words at the top of the list, with the count under them. */
@@ -113,8 +114,8 @@ internal class PickerTitleBlock(context: Context) : FrameLayout(context) {
 }
 
 // ── New rows as tiles or chips ──
-/** One strip holding a tile or chip per New row; each click is a click on WhatsApp's own hidden row. */
-internal class PickerRowsStrip(context: Context, val chips: Boolean) : HorizontalScrollView(context) {
+/** One strip holding a tile or chip per New row; each click is a click on WhatsApp's own hidden row; [plain] is glass off, where each item fills itself. */
+internal class PickerRowsStrip(context: Context, val chips: Boolean, private val plain: Boolean) : HorizontalScrollView(context) {
 
     /** A tile or chip, its own label, the stock label it mirrors and the stock row it stands for. */
     class Item(val view: View, val text: TextView, val source: TextView, val row: View)
@@ -125,6 +126,11 @@ internal class PickerRowsStrip(context: Context, val chips: Boolean) : Horizonta
     val items = ArrayList<Item>(6)
     private val track = LinearLayout(context)
     private val gapPx = dp(if (chips) CHIP_GAP_DP else TILE_GAP_DP).toInt()
+
+    private val night = isNight(this)
+
+    /** White on the glass; with glass off the text colour, which reads on either page. */
+    private val glyphInk = if (plain) primaryTextColor(context) else Color.WHITE
 
     /** Pixels the glyph's longest side takes in this strip. */
     val glyphPx: Int get() = dp(if (chips) CHIP_GLYPH_DP else TILE_GLYPH_DP).toInt()
@@ -252,13 +258,14 @@ internal class PickerRowsStrip(context: Context, val chips: Boolean) : Horizonta
     private fun badge(extra: Extra): ImageView {
         val b = ImageView(context)
         b.scaleType = ImageView.ScaleType.FIT_CENTER
-        b.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        b.imageTintList = ColorStateList.valueOf(glyphInk)
         b.setImageDrawable(extra.glyph)
         val pad = dp((BADGE_DP - BADGE_GLYPH_DP) / 2f).toInt()
         b.setPadding(pad, pad, pad, pad)
         val disc = GradientDrawable()
         disc.shape = GradientDrawable.OVAL
-        disc.setColor(chipTint(this, CHIP_ALPHA))
+        // A step above the tile it sits on, so the disc still reads without glass.
+        disc.setColor(if (plain) PlainLook.pressed(night) else chipTint(this, CHIP_ALPHA))
         b.background = disc
         b.isClickable = true
         b.isSoundEffectsEnabled = false
@@ -270,7 +277,7 @@ internal class PickerRowsStrip(context: Context, val chips: Boolean) : Horizonta
     private fun icon(glyph: Drawable?): ImageView {
         val iv = ImageView(context)
         iv.scaleType = ImageView.ScaleType.FIT_CENTER
-        iv.imageTintList = ColorStateList.valueOf(Color.WHITE)
+        iv.imageTintList = ColorStateList.valueOf(glyphInk)
         iv.setImageDrawable(glyph)
         iv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         return iv
@@ -296,15 +303,22 @@ internal class PickerRowsStrip(context: Context, val chips: Boolean) : Horizonta
         return Built(view, text)
     }
 
-    /** The lift under a finger: a plain state fill, no ripple. */
+    /** The lift under a finger: a plain state fill, no ripple; with glass off the item also rests on a fill of its own. */
     private fun pressFill(radius: Float): Drawable {
         val pressed = GradientDrawable()
-        pressed.setColor(chipTint(this, CHIP_ALPHA_SELECTED))
+        pressed.setColor(if (plain) PlainLook.pressed(night) else chipTint(this, CHIP_ALPHA_SELECTED))
         pressed.cornerRadius = radius
         val list = StateListDrawable()
         list.addState(intArrayOf(android.R.attr.state_pressed), pressed)
-        list.addState(StateSet.WILD_CARD, ColorDrawable(Color.TRANSPARENT))
+        list.addState(StateSet.WILD_CARD, if (plain) restFill(radius) else ColorDrawable(Color.TRANSPARENT))
         return list
+    }
+
+    private fun restFill(radius: Float): Drawable {
+        val rest = GradientDrawable()
+        rest.setColor(PlainLook.lift(night))
+        rest.cornerRadius = radius
+        return rest
     }
 
     private companion object {
@@ -325,14 +339,19 @@ internal class PickerRowsStrip(context: Context, val chips: Boolean) : Horizonta
 }
 
 // ── Letter rail ──
-/** An A to Z rail on the list's end edge, read from the adapter's SectionIndexer, with a large letter while it is dragged. */
-internal class PickerLetterRail(context: Context, private val list: ListView) : View(context) {
+/** An A to Z rail on the list's end edge, read from the adapter's SectionIndexer, with a large letter while it is dragged; [plain] is glass off. */
+internal class PickerLetterRail(context: Context, private val list: ListView, private val plain: Boolean) : View(context) {
     private val d = resources.displayMetrics.density
     private val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bubbleText = Paint(Paint.ANTI_ALIAS_FLAG)
     private val box = RectF()
+
+    // Without glass: set when the mode is known, never from a draw, since every colour set is a hooked call.
+    private val stripFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stripEdge = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val spot = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private var labels = arrayOfNulls<String>(0)
     private var sectionAt = IntArray(0)
@@ -358,6 +377,16 @@ internal class PickerLetterRail(context: Context, private val list: ListView) : 
         bubbleText.textAlign = Paint.Align.CENTER
         bubbleText.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, BUBBLE_TEXT_SP, resources.displayMetrics)
         line.style = Paint.Style.STROKE
+        stripEdge.style = Paint.Style.STROKE
+        stripEdge.strokeWidth = d
+        if (plain) plainColours()
+    }
+
+    private fun plainColours() {
+        val night = isNight(this)
+        stripFill.color = PlainLook.lift(night)
+        stripEdge.color = PlainLook.rim(night)
+        spot.color = PlainLook.pressed(night)
     }
 
     /** True when the adapter has enough letters to be worth a rail; reads them again only when the row count moved. */
@@ -427,6 +456,7 @@ internal class PickerLetterRail(context: Context, private val list: ListView) : 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
         ink = primaryTextColor(context)
+        if (plain) plainColours()
         invalidate()
     }
 
@@ -463,19 +493,21 @@ internal class PickerLetterRail(context: Context, private val list: ListView) : 
         val right = left + dp(STRIP_W_DP)
         val r = dp(STRIP_W_DP) / 2f
         // A flat lift on the card behind it: the card is the glass, so this is tint and rim only.
-        fill.color = chipTint(this, CHIP_ALPHA)
-        line.color = chipRim(this)
-        line.strokeWidth = chipRimWidth(this)
+        if (!plain) {
+            fill.color = chipTint(this, CHIP_ALPHA)
+            line.color = chipRim(this)
+            line.strokeWidth = chipRimWidth(this)
+        }
         box.set(left, stripTop, right, stripBottom)
-        canvas.drawRoundRect(box, r, r, fill)
-        canvas.drawRoundRect(box, r, r, line)
+        canvas.drawRoundRect(box, r, r, if (plain) stripFill else fill)
+        canvas.drawRoundRect(box, r, r, if (plain) stripEdge else line)
         val fm = letterPaint.fontMetrics
         val cx = (left + right) / 2f
         for (i in 0 until count) {
             val cy = stripTop + dp(INNER_PAD_DP) + pitch * (i + 0.5f)
             if (i == active) {
-                fill.color = chipTint(this, CHIP_ALPHA_SELECTED)
-                canvas.drawCircle(cx, cy, dp(STRIP_W_DP) / 2f - d, fill)
+                if (!plain) fill.color = chipTint(this, CHIP_ALPHA_SELECTED)
+                canvas.drawCircle(cx, cy, dp(STRIP_W_DP) / 2f - d, if (plain) spot else fill)
             }
             letterPaint.color = if (i == active) ink else Color.argb(INACTIVE_ALPHA, Color.red(ink), Color.green(ink), Color.blue(ink))
             canvas.drawText(labels[i] ?: "", cx, cy - (fm.ascent + fm.descent) / 2f, letterPaint)
@@ -492,9 +524,9 @@ internal class PickerLetterRail(context: Context, private val list: ListView) : 
         box.set(edge, top, edge + size, top + size)
         // Over the rows, so it is its own surface: a stamp of the wallpaper would sit under their text.
         fill.color = if (isNight(this)) BUBBLE_NIGHT else BUBBLE_DAY
-        line.color = chipRim(this)
+        if (!plain) line.color = chipRim(this)
         canvas.drawRoundRect(box, dp(BUBBLE_RADIUS_DP), dp(BUBBLE_RADIUS_DP), fill)
-        canvas.drawRoundRect(box, dp(BUBBLE_RADIUS_DP), dp(BUBBLE_RADIUS_DP), line)
+        canvas.drawRoundRect(box, dp(BUBBLE_RADIUS_DP), dp(BUBBLE_RADIUS_DP), if (plain) stripEdge else line)
         bubbleText.color = ink
         val fm = bubbleText.fontMetrics
         canvas.drawText(labels[active] ?: "", box.centerX(), box.centerY() - (fm.ascent + fm.descent) / 2f, bubbleText)

@@ -39,14 +39,14 @@ private const val WAE_FAB_GAP_DP = 8f
 
 private val chatFabTag = tagKey("wathemer-chat-fab")
 
-/** The chat's floating discs sit over the bubbles, so the pane captures the list live, inside the disc's own frame. */
-internal fun glassChatFab(fab: View, label: String) {
+/** The chat's floating discs sit over the bubbles, so the pane captures the list live, inside the disc's own frame; [named] is a disc whose circle arrives after attach. */
+internal fun glassChatFab(fab: View, label: String, named: View? = null) {
     val host = fab as? FrameLayout ?: return
     if (host.getTag(chatFabTag) != null) return
     host.setTag(chatFabTag, true)
     // The circle is the image's own background; the glyph is a separate src and survives the clear.
-    var disc: View? = null
-    for (i in 0 until host.childCount) {
+    var disc: View? = named
+    if (disc == null) for (i in 0 until host.childCount) {
         val c = host.getChildAt(i)
         if (c is ImageView && c.background != null) {
             disc = c

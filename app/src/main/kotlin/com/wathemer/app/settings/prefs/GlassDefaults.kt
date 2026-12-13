@@ -63,6 +63,9 @@ object GlassDefaults {
     /** The active tab's pill flows between tabs instead of blinking across. */
     const val NAV_DROPLET = true
 
+    /** The glass cards behind the Chats, Updates, Communities and Calls lists. */
+    const val LIST_CARDS = true
+
     /** The tab pages' cards run on under the tab bar, which shows the list through its glass. */
     const val IMMERSIVE_NAV = false
 
@@ -89,6 +92,9 @@ object GlassDefaults {
 
     /** Chat bubbles are glass; off draws the user's own bubble colours and shape while the rest stays glass. */
     const val GLASS_BUBBLES = true
+
+    /** The user's bubble colours tint the bubbles' glass; off keeps the one shared tint. */
+    const val BUBBLE_TINT = false
 
     /** Glass with only the wallpaper behind it redraws when that wallpaper changes, not whenever something else scrolls. */
     const val STILL_SKIPS_SCROLL = true

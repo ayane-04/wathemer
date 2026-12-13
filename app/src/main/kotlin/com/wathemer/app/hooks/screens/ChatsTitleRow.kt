@@ -157,7 +157,7 @@ internal object ChatsTitleRow {
     /** After a throw: this half goes off for the process, and every page gets its row, big title and visibility back. */
     fun stop() {
         active = false
-        for (page in chatsPages.values.toList()) {
+        for (page in chatsPages.values.toMutableList()) {
             val st = ChatsHeaderScreen.peek(page.host.get() ?: continue) ?: continue
             runCatching {
                 for (i in st.rows.indices) st.rows[i].get()?.let { setRowHidden(it, false) }
@@ -643,7 +643,7 @@ internal object ChatsTitleRow {
 
     /** The shown pill in [toolbar]'s window under a point in window coordinates, which stay right in a scaled or offset window. */
     private fun pillAt(toolbar: View, x: Float, y: Float): GlassView? {
-        for (page in chatsPages.values.toList()) {
+        for (page in chatsPages.values.toMutableList()) {
             val host = page.host.get() ?: continue
             val g = ChatsHeaderScreen.peek(host)?.pill?.glass ?: continue
             if (!g.isShown || g.width <= 0 || g.rootView !== toolbar.rootView) continue

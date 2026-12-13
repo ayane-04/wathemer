@@ -141,6 +141,7 @@ object StoreSession {
                     is StoreTheme -> StoreInstall.get(app, item, http, job, progress)
                     is StorePack -> StorePackInstall.get(app, prefs, item, http, job, progress)
                     is StoreWallpaper -> StoreInstall.getWallpaper(app, item, http, job, progress)
+                    is StoreEmoji -> StoreEmojiInstall.get(app, prefs, item, http, job, progress)
                 }
             }.getOrElse { StoreInstall.Result.Failed(it.javaClass.simpleName) }
             main.post { finish(app, item, job, result) }
@@ -173,10 +174,12 @@ object StoreSession {
         is StoreInstall.Result.Added -> "${item.name} added to your themes."
         is StoreInstall.Result.PackAdded -> if (result.replaced) "${item.name} updated." else "${item.name} added to your icon packs."
         is StoreInstall.Result.WallpaperSaved -> if (result.replaced) "${item.name} updated." else "${item.name} saved."
+        is StoreInstall.Result.EmojiAdded -> if (result.replaced) "${item.name} updated." else "${item.name} added to your emoji sets."
         StoreInstall.Result.AlreadySaved -> when (item.kind) {
             StoreKind.THEME -> "${item.name} is already in your themes."
             StoreKind.PACK -> "${item.name} is already in your icon packs."
             StoreKind.WALLPAPER -> "${item.name} is already saved."
+            StoreKind.EMOJI -> "${item.name} is already in your emoji sets."
         }
         StoreInstall.Result.NeedsNewerApp -> "${item.name} needs a newer WaThemer."
         StoreInstall.Result.NoSpace -> "Not enough free space for ${item.name}."

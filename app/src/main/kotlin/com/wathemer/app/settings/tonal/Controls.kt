@@ -333,7 +333,12 @@ private fun PresetTileView(preset: PresetTile, selected: Boolean, hit: Boolean, 
 
 /** Two or more exclusive choices in one pill; the check's room is kept when it is hidden, so a label never shifts. */
 @Composable
-fun SideSwitch(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+fun SideSwitch(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) = SideSwitch(labels, selected, { true }, onSelect)
+
+/** The same pill with [enabled] saying which cells take a touch; a cell that cannot is dimmed and keeps its selection. */
+@Composable
+fun SideSwitch(labels: List<String>, selected: Int, enabled: (Int) -> Boolean, onSelect: (Int) -> Unit) {
+    // A disabled cell draws as it would enabled, so the dim alone says it.
     val colors = SegmentedButtonDefaults.colors(
         activeContainerColor = TonalColors.CoralTonal,
         activeContentColor = TonalColors.CoralBright,
@@ -341,16 +346,29 @@ fun SideSwitch(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
         inactiveContainerColor = Color.Transparent,
         inactiveContentColor = TonalColors.Fg,
         inactiveBorderColor = TonalColors.Line14,
+        disabledActiveContainerColor = TonalColors.CoralTonal,
+        disabledActiveContentColor = TonalColors.CoralBright,
+        disabledActiveBorderColor = TonalColors.Line14,
+        disabledInactiveContainerColor = Color.Transparent,
+        disabledInactiveContentColor = TonalColors.Fg,
+        disabledInactiveBorderColor = TonalColors.Line14,
     )
     val border = BorderStroke(TonalDims.RingWidth, TonalColors.Line14)
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
+            val live = enabled(i)
+            val dim = animateFloatAsState(
+                targetValue = if (live) 1f else TonalDims.DimmedAlpha,
+                animationSpec = tween(TonalDims.DimMillis, easing = TonalDims.Emphasized),
+                label = "sideDim",
+            )
             SegmentedButton(
                 selected = on,
                 onClick = { onSelect(i) },
                 shape = SegmentedButtonDefaults.itemShape(i, labels.size),
-                modifier = Modifier.height(TonalDims.SideSwitchHeight),
+                modifier = Modifier.height(TonalDims.SideSwitchHeight).graphicsLayer { alpha = dim.value },
+                enabled = live,
                 colors = colors,
                 border = border,
                 icon = { GlyphIcon(Glyph.Check, if (on) TonalColors.CoralBright else Color.Transparent, TonalDims.SideSwitchCheck) },

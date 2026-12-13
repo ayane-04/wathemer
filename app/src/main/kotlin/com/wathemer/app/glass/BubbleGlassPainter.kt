@@ -166,6 +166,71 @@ class BubbleGlassPainter(private val density: Float) {
         return ss
     }
 
+    /** This draw's gradient axis in the bubble's own pixels: its start, then its direction over its length squared. */
+    private val axisNow = FloatArray(4)
+
+    // One per program: each holds its own uniforms.
+    private val fusedGradient = GradientSent()
+    private val iosGradient = GradientSent()
+
+    /** Fills [axisNow] from [a], screen x0 y0 x1 y1, for a bubble at [sx], [sy]; false for an axis with no length. */
+    private fun axisFor(a: FloatArray, sx: Float, sy: Float): Boolean {
+        val dx = a[2] - a[0]
+        val dy = a[3] - a[1]
+        val l2 = dx * dx + dy * dy
+        if (l2 < 1e-4f) return false
+        axisNow[0] = a[0] - sx
+        axisNow[1] = a[1] - sy
+        axisNow[2] = dx / l2
+        axisNow[3] = dy / l2
+        return true
+    }
+
+    /** The two tints mixed straight at [x], [y] along [axisNow], as the programs mix them. */
+    private fun mixAt(from: Int, to: Int, x: Float, y: Float): Int {
+        val t = ((x - axisNow[0]) * axisNow[2] + (y - axisNow[1]) * axisNow[3]).coerceIn(0f, 1f)
+        return (mixByte(from, to, 24, t) shl 24) or (mixByte(from, to, 16, t) shl 16) or
+            (mixByte(from, to, 8, t) shl 8) or mixByte(from, to, 0, t)
+    }
+
+    private fun mixByte(a: Int, b: Int, shift: Int, t: Float): Int {
+        val ca = (a ushr shift) and 0xFF
+        val cb = (b ushr shift) and 0xFF
+        return (ca + (cb - ca) * t + 0.5f).toInt().coerceIn(0, 255)
+    }
+
+    /** What one program holds of a gradient tint, so a draw sends only what moved; a zero axis is the one tint. */
+    private class GradientSent {
+        private var on = false
+        private var to = 0
+        private val axis = FloatArray(4)
+
+        // The first draw states the axis either way, so a new program never rests on its uniforms' starting values.
+        private var stated = false
+
+        fun send(rs: RuntimeShader, grad: Boolean, tint2: Int, ax: FloatArray) {
+            if (!grad) {
+                if (on || !stated) rs.setFloatUniform("tintAxis", 0f, 0f, 0f, 0f)
+                on = false
+                stated = true
+                return
+            }
+            stated = true
+            if (!on || tint2 != to) {
+                rs.setFloatUniform(
+                    "tint2",
+                    ((tint2 shr 16) and 0xFF) / 255f, ((tint2 shr 8) and 0xFF) / 255f, (tint2 and 0xFF) / 255f, (tint2 ushr 24) / 255f,
+                )
+                to = tint2
+            }
+            if (!on || !ax.contentEquals(axis)) {
+                rs.setFloatUniform("tintAxis", ax[0], ax[1], ax[2], ax[3])
+                ax.copyInto(axis)
+            }
+            on = true
+        }
+    }
+
     /** Paint one bubble; screenX/screenY are [clip]'s screen position, passed per draw and never cached. */
     fun paint(
         canvas: Canvas,
@@ -198,13 +263,20 @@ class BubbleGlassPainter(private val density: Float) {
         iosTint: Int = 0,
         /** The playing effect's copy, seen through the glass over the wallpaper; null leaves the wallpaper alone. */
         fx: EffectBackdrop.Frame? = null,
+        /** A gradient's second tint and its axis in screen pixels, x0 y0 x1 y1; null keeps the one tint. */
+        tint2: Int = 0,
+        tintAxis: FloatArray? = null,
     ) {
         if (clip.width() <= 0f || clip.height() <= 0f) return
+        val grad = tintAxis != null && axisFor(tintAxis, screenX, screenY)
         val ios = params.ios
         if (ios != null) {
-            paintIos(canvas, clip, ios, params.cornerRadius, bmp, place, rec, screenX, screenY, dim, fadeLineScreenY, fadeLen, radii, mask, iosTint, fx)
+            paintIos(canvas, clip, ios, params.cornerRadius, bmp, place, rec, screenX, screenY, dim, fadeLineScreenY, fadeLen, radii, mask, iosTint, fx, grad, tint2)
             return
         }
+        // Where no program mixes the two, the bubble takes the colour at its middle.
+        val mixes = fused != null && bmp != null && place != null && bmp.width > 0 && bmp.height > 0
+        val tintNow = if (grad && !mixes) mixAt(tint, tint2, clip.width() / 2f, clip.height() / 2f) else tint
         val rcap = minOf(clip.height() / 2f, clip.width() / 2f)
         val r = minOf(params.cornerRadius, rcap)
         // The shader's shape is its radii, so they are clamped like the path's; unclamped, a short bubble bulges past its clip.
@@ -228,7 +300,7 @@ class BubbleGlassPainter(private val density: Float) {
         // The field is a fused-path input; the two-program path keeps the rounded rect whatever the pack says.
         val useFieldNow = if (mask != null && fused != null) 1f else 0f
         val fieldRangeNow = if (mask != null && useFieldNow > 0f) mask.field.rangePxFor(mask.w) else 0f
-        if (params !== lastParams || clip.width() != uniformW || clip.height() != uniformH || tint != uniformTint ||
+        if (params !== lastParams || clip.width() != uniformW || clip.height() != uniformH || tintNow != uniformTint ||
             fadeOffset != uniformFade || fadeLen != uniformFadeLen || radiiChanged || dimNow != uniformDim ||
             sharpDimNow != uniformSharpDim || detailNow != uniformDetail ||
             useFieldNow != uniformUseField || fieldRangeNow != uniformFieldRange
@@ -236,7 +308,7 @@ class BubbleGlassPainter(private val density: Float) {
             lastParams = params
             uniformW = clip.width()
             uniformH = clip.height()
-            uniformTint = tint
+            uniformTint = tintNow
             uniformFade = fadeOffset
             uniformFadeLen = fadeLen
             uniformDim = dimNow
@@ -247,10 +319,10 @@ class BubbleGlassPainter(private val density: Float) {
             curRadii.copyInto(lastRadii)
             pushedOnce = true
             params.cornerRadii = lastRadii
-            tintPaint.color = tint
+            tintPaint.color = tintNow
             params.fadeTopOffsetPx = fadeOffset
             params.fadeTopLenPx = fadeLen
-            prepareParams(params, uniformW, uniformH, tint)
+            prepareParams(params, uniformW, uniformH, tintNow)
             fusedPushed = false
             lightPushed = false
             refractPushed = false
@@ -268,6 +340,7 @@ class BubbleGlassPainter(private val density: Float) {
                 )
                 fusedPushed = true
             }
+            fusedGradient.send(fs, grad, tint2, axisNow)
             fs.setLocalMatrix(local)
             // Bitmap to shader space: place maps bitmap to screen; subtract the bubble's screen origin.
             matrix.set(place)
@@ -364,7 +437,7 @@ class BubbleGlassPainter(private val density: Float) {
         if (ls != null) {
             lightPaint.shader = ls
             canvas.drawRect(clip, lightPaint)
-        } else if (tint ushr 24 != 0) {
+        } else if (tintNow ushr 24 != 0) {
             if (radii == null) canvas.drawRoundRect(clip, r, r, tintPaint) else canvas.drawPath(path, tintPaint)
         }
         canvas.restoreToCount(save)
@@ -384,7 +457,7 @@ class BubbleGlassPainter(private val density: Float) {
             tintPaint.shader = null
             tintPaint.style = Paint.Style.FILL
             // Restore the colour too: a matching-key bubble skips the guarded set and would fill rim-coloured.
-            tintPaint.color = tint
+            tintPaint.color = tintNow
         }
     }
 
@@ -453,6 +526,8 @@ class BubbleGlassPainter(private val density: Float) {
         mask: MaskRef?,
         tint: Int,
         fx: EffectBackdrop.Frame?,
+        grad: Boolean,
+        tint2: Int,
     ) {
         val w = clip.width()
         val h = clip.height()
@@ -476,10 +551,11 @@ class BubbleGlassPainter(private val density: Float) {
         val deepMix = if (hasSoft && rec != null) mixFor(frost, rec.selectionSigma, rec.bubbleSigma) else 1f
         val fill = ios.fillOpacityAt(minOf(w, h) * 0.5f / density)
         val avg = if (hasDeep) averageLuma(deep, deepPlace, screenX, screenY, w, h) * (1f - copyDim) else 0f
-        val ambient = ios.ambientLift * maxOf(avg - AMBIENT_FLOOR, 0f)
+        val ambient = ambientFor(ios, avg)
         val rs = if (canvas.isHardwareAccelerated) iosShader else null
         if (rs == null || !hasDeep) {
-            paintIosFlat(canvas, clip, ios, if (hasDeep) deep else null, deepPlace, screenX, screenY, copyDim, fill, avg, ambient, tint)
+            val flatTint = if (grad) mixAt(tint, tint2, w / 2f, h / 2f) else tint
+            paintIosFlat(canvas, clip, ios, if (hasDeep) deep else null, deepPlace, screenX, screenY, copyDim, fill, avg, ambient, flatTint)
             return
         }
         if (sentRecipe !== ios) {
@@ -525,6 +601,7 @@ class BubbleGlassPainter(private val density: Float) {
             sentTint = tint
             tintSent = true
         }
+        iosGradient.send(rs, grad, tint2, axisNow)
         val useField = if (mask != null) 1f else 0f
         val fieldRange = if (mask != null) mask.field.rangePxFor(mask.w) else 0f
         if (useField != sentUseField || fieldRange != sentFieldRange) {
@@ -705,11 +782,14 @@ class BubbleGlassPainter(private val density: Float) {
         tintPaint.alpha = 255
     }
 
-    private companion object {
+    companion object {
         /** Under this mean brightness the glass takes no lift, the panes' program's floor. */
-        const val AMBIENT_FLOOR = 0.2f
+        private const val AMBIENT_FLOOR = 0.2f
 
         /** How much of a water reaction's bend a bubble's glass shows; 1 is all of it. */
-        const val REACT_STRENGTH = 1f
+        private const val REACT_STRENGTH = 1f
+
+        /** The lift New Glass Style gives a stamp over a copy of mean brightness [avg]. */
+        fun ambientFor(ios: IosRecipe, avg: Float): Float = ios.ambientLift * maxOf(avg - AMBIENT_FLOOR, 0f)
     }
 }

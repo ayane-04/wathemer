@@ -26,6 +26,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageView
+import com.wathemer.app.util.PaneMotion
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -90,7 +91,7 @@ class GlassView @JvmOverloads constructor(
                     val changed = underlayChanged()
                     if (fresh || changed) lastActivityMs = now
                 }
-                val moving = now - lastActivityMs < params.activeWindowMs
+                val moving = PaneMotion.moving(now, lastActivityMs, scrollActivityMs, params.activeWindowMs, onPausedPage())
                 // A reaction asks for one capture per moment, not one per frame.
                 val reactDue = reactPending && ReactionFx.step != reactedStep
                 if (!reactDue) reactPending = false
@@ -153,13 +154,20 @@ class GlassView @JvmOverloads constructor(
 
     private var lastActivityMs = 0L
 
+    /** The last scroll behind a live pane, on its own clock: a paused page's glass does not count it. */
+    private var scrollActivityMs = 0L
+
     // Scroll only: a global-layout listener never lets the throttle engage.
     private val activityListener = ViewTreeObserver.OnScrollChangedListener {
+        // A list reports a scroll on every layout; a paused page's glass leaves those to its heartbeat.
+        if (onPausedPage()) return@OnScrollChangedListener
         val now = SystemClock.uptimeMillis()
         lastScrollMs = now
         // Another view's scroll leaves a pane with nothing live behind it unchanged; pre-draw watches what it does show.
-        if (!(stillSkipsScroll && backdrop == null)) lastActivityMs = now
+        if (!(stillSkipsScroll && backdrop == null)) scrollActivityMs = now
     }
+
+    private fun onPausedPage(): Boolean = pageIsPaused?.invoke(this) == true
 
     /** Scroll only, a separate clock: attach and resize must not read as motion or panes appear bright. */
     private var lastScrollMs = 0L
@@ -918,6 +926,9 @@ class GlassView @JvmOverloads constructor(
 
         /** A view's window wallpaper record, for the rim pass; the hook sets it once, so the engine never imports the hook. */
         @JvmStatic var wallpaperRecordFor: ((View) -> WallpaperRecord?)? = null
+
+        /** Whether a view's page is paused, with another page opening over it or covering it; the hook sets it, so the engine never imports the hook. */
+        @JvmStatic var pageIsPaused: ((View) -> Boolean)? = null
 
         /** Every attached pane, main thread only, so the reaction driver can walk them by index without allocating. */
         private val attached = ArrayList<GlassView>()

@@ -69,6 +69,9 @@ class GlassBubblePane(context: Context) : View(context) {
         /** The rect is a capsule: every corner at half its short side, whatever the pane's radius. */
         const val FLAG_PILL = 32
 
+        /** The incoming side as such; a centred row carries neither side bit. */
+        const val FLAG_SIDE_IN = 64
+
         /** A chat's own bubble shape rides in these bits as its registry index; 0 is the main look's. */
         const val PACK_SHIFT = 8
         const val PACK_MAX = 0xFF

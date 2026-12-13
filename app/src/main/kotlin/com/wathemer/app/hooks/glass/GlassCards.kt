@@ -24,9 +24,12 @@ import com.wathemer.app.hooks.WaIds
 import com.wathemer.app.hooks.WaeCompat
 import com.wathemer.app.hooks.screens.CallsScreen
 import com.wathemer.app.hooks.screens.PageTitles
+import com.wathemer.app.hooks.screens.ScreenOpts
 import com.wathemer.app.hooks.screens.SettingsGroups
+import com.wathemer.app.hooks.screens.StatusNative
 import com.wathemer.app.hooks.screens.StatusOnChats
 import com.wathemer.app.hooks.waId
+import com.wathemer.app.util.ScreenOptions
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -44,6 +47,7 @@ internal class ChatsPage(host: ViewGroup) {
     var bar: WeakReference<View>? = null
 }
 
+// Read it through toMutableList: toList takes a lone entry without asking, and the collector can clear it in between.
 /** Keyed by the page's coordinator; weak, so a destroyed page takes its state with it. */
 internal val chatsPages = WeakHashMap<ViewGroup, ChatsPage>()
 
@@ -65,7 +69,7 @@ internal fun chatsPageOf(v: View): ChatsPage? {
 
 /** The chats page on screen: a pager page shares the pager's left edge only while it is the current one. */
 internal fun currentChatsPage(): ChatsPage? {
-    for (page in chatsPages.values.toList()) {
+    for (page in chatsPages.values.toMutableList()) {
         val host = page.host.get() ?: continue
         if (host.width <= 0 || !host.isShown) continue
         host.getLocationOnScreen(hostAt)
@@ -106,7 +110,7 @@ internal fun injectListPanel(page: ChatsPage) {
             tintColor = glassTintColor
             ios = iosGlassFor(parent)
         }
-    }
+    }.asTabCard()
     // Zero-sized until syncListCard measures; plain MarginLayoutParams keeps out a compile-time coordinatorlayout dependency.
     parent.addView(glass, 0, ViewGroup.MarginLayoutParams(0, 0))
     page.panel = WeakReference(glass)
@@ -135,13 +139,36 @@ internal fun newCardGlass(parent: ViewGroup): GlassView = GlassView(parent.conte
     }
 }
 
+/** Held while Cards behind lists is off: it draws nothing, and the syncs that pad and clip the list still size it. */
+private fun GlassView.asTabCard(): GlassView = apply { params.enabled = LIST_CARDS }
+
+/** True for a view on one of the four tab pages while their cards are off; a tint-only frost there takes its own copy of the wallpaper. */
+internal fun onBareTab(v: View): Boolean {
+    if (LIST_CARDS) return false
+    for (page in chatsPages.values.toMutableList()) {
+        val host = page.host.get() ?: continue
+        // WhatsApp's own strip wears a pill with its own copy, so the tiles on it keep the tint.
+        if (isAncestorOf(host, v)) return !StatusNative.onOwnPill(v, host)
+    }
+    updatesHostRef?.get()?.let { if (isAncestorOf(it, v)) return true }
+    callsCard.host?.get()?.let { if (isAncestorOf(it, v)) return true }
+    communityCard.host?.get()?.let { if (isAncestorOf(it, v)) return true }
+    return false
+}
+
+/** The list's clip corner: the card's, or a straight edge while the cards are off. */
+private fun listClipRadius(d: Float): Float = if (LIST_CARDS) CARD_RADIUS_DP * d else 0f
+
+/** With the cards off the clip runs to the list's own foot, so rows pass under the nav; never up to the top, as an empty outline hides the list. */
+private fun bareClipBottom(list: View, top: Int): Int = maxOf(list.height, top + 1)
+
 /** Updates card and big title in the page's FrameLayout; it stacks, so the list is moved down by paddingTop in [syncUpdatesCard]. */
 internal fun injectUpdatesCard(host: ViewGroup) {
     if (host.getTag(updatesTitleTag) != null) return
     if (!host.isAttachedToWindow) return
     host.setTag(updatesTitleTag, true)
 
-    val glass = newCardGlass(host)
+    val glass = newCardGlass(host).asTabCard()
     host.addView(glass, 0, FrameLayout.LayoutParams(0, 0))
     updatesPanelRef = WeakReference(glass)
 
@@ -216,7 +243,7 @@ private fun fitCardBottom(fit: Int, listTop: Int, top: Int, rest: Int, full: Int
     return minOf(hug, full)
 }
 
-/** Title clearance matches the Chats title's, the header's height plus its small gap, and every clip edge comes from the list's own padding box. */
+/** Title clearance matches the Chats title's, the header's height plus its small gap, and every clip edge comes from the list's own padding box or foot. */
 internal fun syncUpdatesCard() {
     val host = updatesHostRef?.get() ?: return
     val glass = updatesPanelRef?.get() as? GlassView ?: return
@@ -255,10 +282,11 @@ internal fun syncUpdatesCard() {
 
     // Padding first, because the clip below reads it.
     val padBottom = host.height - bottom + pad
-    if (list.paddingLeft != side + pad || list.paddingTop != top + pad ||
-        list.paddingRight != side + pad || list.paddingBottom != padBottom
+    val rowSide = if (LIST_CARDS) side + pad else 0
+    if (list.paddingLeft != rowSide || list.paddingTop != top + pad ||
+        list.paddingRight != rowSide || list.paddingBottom != padBottom
     ) {
-        list.setPadding(side + pad, top + pad, side + pad, padBottom)
+        list.setPadding(rowSide, top + pad, rowSide, padBottom)
         if (wasAtTop) repinToTop(list)
     }
 
@@ -278,13 +306,14 @@ internal fun syncUpdatesCard() {
     val cl = list.paddingLeft - pad
     val ct = list.paddingTop - pad
     val cr = list.width - list.paddingRight + pad
-    val cb = list.height - list.paddingBottom + pad + (cardBottom - bottom)
+    val cb = if (LIST_CARDS) list.height - list.paddingBottom + pad + (cardBottom - bottom) else bareClipBottom(list, ct)
+    val radius = listClipRadius(d)
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
-        list.outlineProvider = CardOutline(cl, ct, cr, cb, CARD_RADIUS_DP * d)
+        list.outlineProvider = CardOutline(cl, ct, cr, cb, radius)
         list.clipToOutline = true
         list.invalidateOutline()
-    } else if (provider.set(cl, ct, cr, cb, CARD_RADIUS_DP * d)) {
+    } else if (provider.set(cl, ct, cr, cb, radius)) {
         // Gated on a real move: an unconditional invalidateOutline from a pre-draw path schedules the next frame forever.
         list.invalidateOutline()
     }
@@ -292,7 +321,7 @@ internal fun syncUpdatesCard() {
 
 /** Every chats page from its own refs; the driver calls this per global layout. */
 internal fun syncListCard() {
-    for (page in chatsPages.values.toList()) syncListCard(page)
+    for (page in chatsPages.values.toMutableList()) syncListCard(page)
 }
 
 /** Size the card and clip the list to the same rect; runs on every global layout, so every write is guarded to stay idempotent. */
@@ -359,8 +388,10 @@ internal fun syncListCard(page: ChatsPage) {
 
     // Inset the rows to the card; without the horizontal padding the clip slices the avatars.
     val padBottom = host.height - bottom + pad
-    if (list.paddingLeft != side + pad || list.paddingRight != side + pad || list.paddingBottom != padBottom) {
-        list.setPadding(side + pad, list.paddingTop, side + pad, padBottom)
+    // With the cards off the rows run full width.
+    val rowSide = if (LIST_CARDS) side + pad else 0
+    if (list.paddingLeft != rowSide || list.paddingRight != rowSide || list.paddingBottom != padBottom) {
+        list.setPadding(rowSide, list.paddingTop, rowSide, padBottom)
     }
 
     // ── The clip is the list's own padding box, and nothing else ──────────────────
@@ -370,8 +401,8 @@ internal fun syncListCard(page: ChatsPage) {
     val ct = list.paddingTop - pad
     val cr = list.width - list.paddingRight + pad
     // Under Immersive Navbar the bottom edge runs on with the card by a constant, so it never moves with the page.
-    val cb = list.height - list.paddingBottom + pad + (cardBottom - bottom)
-    val clipRadius = com.wathemer.app.hooks.screens.ChatsListScreen.syncList(page, glass, CARD_RADIUS_DP * d)
+    val cb = if (LIST_CARDS) list.height - list.paddingBottom + pad + (cardBottom - bottom) else bareClipBottom(list, ct)
+    val clipRadius = com.wathemer.app.hooks.screens.ChatsListScreen.syncList(page, glass, listClipRadius(d))
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
         list.outlineProvider = CardOutline(cl, ct, cr, cb, clipRadius)
@@ -762,6 +793,18 @@ internal fun findPageScroller(content: ViewGroup): View? {
             return v
         }
         (v as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) queue.add(g.getChildAt(i)) }
+    }
+    return null
+}
+
+/** The scroller holding [row], a few parents up and never past content; a page that swaps its list is found from a row it keeps. */
+internal fun scrollerAbove(row: View): View? {
+    var p = row.parent as? View
+    var hops = 0
+    while (p != null && hops < 6 && p.id != android.R.id.content) {
+        if (p is ScrollView || p is AbsListView || isAppScroller(p)) return p
+        p = p.parent as? View
+        hops++
     }
     return null
 }
@@ -1261,7 +1304,7 @@ internal fun extendList(list: View) {
 /** Every chats page's list; the driver calls this per global layout, before the cards read the lists' tops. */
 internal fun syncListExtension() {
     com.wathemer.app.hooks.screens.ChatsHeaderScreen.sync()
-    for (page in chatsPages.values.toList()) syncListExtension(page)
+    for (page in chatsPages.values.toMutableList()) syncListExtension(page)
 }
 
 /** Re-derives from the invariant top + paddingTop on every layout; never snapshot the measurement. */
@@ -1412,7 +1455,7 @@ private fun seatPageCard(card: PageCard, host: ViewGroup) {
 private fun injectPageCard(card: PageCard, host: ViewGroup) {
     if (card.panel?.get()?.parent === host) return
     if (!host.isAttachedToWindow) return
-    val glass = newCardGlass(host)
+    val glass = newCardGlass(host).asTabCard()
     // Index 0 draws behind the list; syncPageCard sets the margins once the heights are known.
     host.addView(glass, 0, ViewGroup.MarginLayoutParams(0, 0))
     card.panel = WeakReference(glass)
@@ -1493,10 +1536,12 @@ private fun syncPageCard(card: PageCard) {
     }
 
     val wasAtTop = !list.canScrollVertically(-1)
-    if (list.paddingLeft != side + pad || list.paddingTop != top + pad ||
-        list.paddingRight != side + pad || list.paddingBottom != host.height - bottom + pad
+    // The shelf is built from the list's padding, so with it the rows keep the card's inset.
+    val rowSide = if (LIST_CARDS || (card === callsCard && ScreenOpts.on(ScreenOptions.CALLS_ACTIONS))) side + pad else 0
+    if (list.paddingLeft != rowSide || list.paddingTop != top + pad ||
+        list.paddingRight != rowSide || list.paddingBottom != host.height - bottom + pad
     ) {
-        list.setPadding(side + pad, top + pad, side + pad, host.height - bottom + pad)
+        list.setPadding(rowSide, top + pad, rowSide, host.height - bottom + pad)
         if (wasAtTop) repinToTop(list)
     }
 
@@ -1520,13 +1565,14 @@ private fun syncPageCard(card: PageCard) {
     val cl = list.paddingLeft - pad
     val ct = list.paddingTop - pad
     val cr = list.width - list.paddingRight + pad
-    val cb = list.height - list.paddingBottom + pad + (cardBottom - bottom)
+    val cb = if (LIST_CARDS) list.height - list.paddingBottom + pad + (cardBottom - bottom) else bareClipBottom(list, ct)
+    val radius = listClipRadius(d)
     val provider = list.outlineProvider as? CardOutline
     if (provider == null) {
-        list.outlineProvider = CardOutline(cl, ct, cr, cb, CARD_RADIUS_DP * d)
+        list.outlineProvider = CardOutline(cl, ct, cr, cb, radius)
         list.clipToOutline = true
         list.invalidateOutline()
-    } else if (provider.set(cl, ct, cr, cb, CARD_RADIUS_DP * d)) {
+    } else if (provider.set(cl, ct, cr, cb, radius)) {
         // Must stay gated on a real move: unconditional, these per-frame syncs keep an off-screen page invalidating every frame.
         list.invalidateOutline()
     }
@@ -1678,7 +1724,19 @@ internal fun ensureFolderHeader(anchor: View, label: String) {
     abr.getLocationOnScreen(folderHeaderAbrAt)
     val solid = folderHeaderAt[1] - folderHeaderAbrAt[1] + headerBar.height
     if (solid <= 0) return
+    // No capsule without a shown toolbar; the settings search pill is its own surface.
+    val bar = toolbar?.let {
+        val l = folderHeaderAt[0] - folderHeaderAbrAt[0]
+        val t = folderHeaderAt[1] - folderHeaderAbrAt[1]
+        folderBarBox.apply { set(l, t, l + it.width, t + it.height) }
+    }
+    placeFolderHeader(abr, under, solid, bar, label)
+}
 
+private val folderBarBox = Rect()
+
+/** The band over the top [solid] pixels of [abr], and the capsule inside [bar], a box in [abr]'s pixels; a null [bar] has no capsule. */
+internal fun placeFolderHeader(abr: FrameLayout, under: List<View>, solid: Int, bar: Rect?, label: String) {
     var band = folderBands[abr]?.get()
     if (band == null || band.parent !== abr) {
         band = GlassView(abr.context).apply {
@@ -1707,7 +1765,8 @@ internal fun ensureFolderHeader(anchor: View, label: String) {
             val c = abr.getChildAt(i)
             if (c === under.firstOrNull() || (under.size > 1 && c === under[1])) insertAt = i + 1
         }
-        if (insertAt == 0) {
+        // A wallpaper lent from another window is no child here, and index 0 is its place.
+        if (insertAt == 0 && under[0].rootView === abr.rootView) {
             XposedBridge.log("[$TAG] WARN: $label wallpaper views are not children of action_bar_root")
         }
         abr.addView(
@@ -1724,8 +1783,7 @@ internal fun ensureFolderHeader(anchor: View, label: String) {
         if (lp.height != solid) { lp.height = solid; band.layoutParams = lp }
     }
 
-    // No capsule without a shown toolbar; the settings search pill is its own surface.
-    if (toolbar == null) return
+    if (bar == null) return
     var cap = folderCapsules[abr]?.get()
     if (cap == null || cap.parent !== abr) {
         cap = GlassView(abr.context).apply {
@@ -1750,10 +1808,10 @@ internal fun ensureFolderHeader(anchor: View, label: String) {
     cap.params.ios = iosGlassFor(abr)
     val inset = (CONV_PILL_INSET_DP * abr.resources.displayMetrics.density).toInt()
     val trim = abr.dp(BAR_PANE_TRIM_DP).toInt()
-    val l = folderHeaderAt[0] - folderHeaderAbrAt[0] + inset
-    val t = folderHeaderAt[1] - folderHeaderAbrAt[1] + trim
-    val w = toolbar.width - 2 * inset
-    val h = toolbar.height - 2 * trim
+    val l = bar.left + inset
+    val t = bar.top + trim
+    val w = bar.width() - 2 * inset
+    val h = bar.height() - 2 * trim
     if (w < inset || h < trim) return
     if (cap.params.cornerRadius != h / 2f) cap.params.cornerRadius = h / 2f
     (cap.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
@@ -1762,9 +1820,17 @@ internal fun ensureFolderHeader(anchor: View, label: String) {
             lp.height = h
             lp.leftMargin = l
             lp.topMargin = t
-            lp.gravity = Gravity.TOP or Gravity.START
+            // Left, not start: the box is in screen pixels, so right to left must not mirror it.
+            lp.gravity = Gravity.TOP or Gravity.LEFT
             cap.layoutParams = lp
             XposedBridge.log("[$TAG] $label capsule $l,$t ${w}x$h")
         }
     }
+}
+
+/** Shows or hides the band and capsule in [abr]; the View pages never hide theirs. */
+internal fun showFolderHeader(abr: View, shown: Boolean) {
+    val want = if (shown) View.VISIBLE else View.GONE
+    folderBands[abr]?.get()?.let { if (it.visibility != want) it.visibility = want }
+    folderCapsules[abr]?.get()?.let { if (it.visibility != want) it.visibility = want }
 }

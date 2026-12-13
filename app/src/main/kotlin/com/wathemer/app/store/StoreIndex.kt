@@ -2,6 +2,7 @@
 package com.wathemer.app.store
 
 import com.wathemer.app.settings.prefs.ThemeFile
+import com.wathemer.app.util.EmojiSetFile
 import com.wathemer.app.util.IconPacks
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +16,8 @@ data class StoreCategory(val id: String, val name: String)
 enum class StoreKind(val key: String, val tagPrefix: String, val extension: String, val folder: String) {
     THEME("theme", "", "wathemer", "themes"),
     PACK("pack", "pk-", "wtpack", "packs"),
-    WALLPAPER("wallpaper", "wp-", "webp", "wallpapers");
+    WALLPAPER("wallpaper", "wp-", "webp", "wallpapers"),
+    EMOJI("emoji", "em-", "wtemoji", "emoji");
 
     /** The one release asset of an entry, rebuilt here and compared whole against the catalogue. */
     fun releaseUrl(target: StoreTarget, id: String, version: Int): String {
@@ -129,6 +131,32 @@ data class StoreWallpaper(
     override val pictures: List<StoreAsset> get() = listOfNotNull(thumb, preview)
 }
 
+/** An emoji set: [emojiVersion] is the Unicode release it follows and [emojiCount] how many emoji it draws, each empty or 0 when the catalogue did not say. */
+data class StoreEmoji(
+    override val id: String,
+    override val version: Int,
+    override val name: String,
+    override val author: String,
+    val description: String,
+    override val category: String,
+    override val added: String,
+    override val updated: String,
+    override val minApp: Int,
+    val tags: List<String>,
+    val emojiVersion: String,
+    val licence: String,
+    val emojiCount: Int,
+    override val fileUrl: String,
+    override val fileSize: Long,
+    override val fileSha256: String,
+    override val thumb: StoreAsset,
+    val shots: List<StoreAsset>,
+    override val usable: Boolean,
+) : StoreItem {
+    override val kind: StoreKind get() = StoreKind.EMOJI
+    override val pictures: List<StoreAsset> get() = listOf(thumb) + shots
+}
+
 data class StoreIndex(
     val store: String,
     val serial: Int,
@@ -141,10 +169,12 @@ data class StoreIndex(
     val packs: List<StorePack> = emptyList(),
     val wallpaperCategories: List<StoreCategory> = emptyList(),
     val wallpapers: List<StoreWallpaper> = emptyList(),
+    val emojiCategories: List<StoreCategory> = emptyList(),
+    val emojis: List<StoreEmoji> = emptyList(),
 ) {
 
     /** Every entry of every kind, in the catalogue's own order. */
-    val items: List<StoreItem> get() = themes + packs + wallpapers
+    val items: List<StoreItem> get() = themes + packs + wallpapers + emojis
 
     /** The checksums of every release file the catalogue names. */
     fun downloadShas(): Set<String> = items.mapTo(HashSet()) { it.fileSha256 }
@@ -171,6 +201,7 @@ data class StoreIndex(
         private const val MAX_THEMES = 2000
         private const val MAX_PACKS = 2000
         private const val MAX_WALLPAPERS = 2000
+        private const val MAX_EMOJI_SETS = 2000
         private const val MAX_FILE_BYTES = 80 * 1024 * 1024
         private const val MAX_SHOTS = 8
         private const val MAX_TAGS = 8
@@ -187,6 +218,8 @@ data class StoreIndex(
         private val SHORT_ID = Regex("^[a-z0-9][a-z0-9-]{0,23}$")
         private val KEY_ID = Regex("^[0-9a-f]{8}$")
         private val HEX64 = Regex("^[0-9a-f]{64}$")
+        private val EMOJI_VERSION = Regex("^[0-9]{1,2}\\.[0-9]{1,2}$")
+        private val SPDX = Regex("^[A-Za-z0-9][A-Za-z0-9.+-]{0,39}$")
         private val DATE = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
         private val STAMP = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 
@@ -214,11 +247,14 @@ data class StoreIndex(
             val wallpaperCategories = categories(root.opt("wallpaperCategories") as? JSONArray, MAX_KIND_CATEGORIES)
             val wallpaperCategoryIds = wallpaperCategories.mapTo(HashSet()) { it.id }
             val wallpapers = entries(root.opt("wallpapers") as? JSONArray, MAX_WALLPAPERS) { o, id -> wallpaper(o, id, wallpaperCategoryIds, target) }
+            val emojiCategories = categories(root.opt("emojiCategories") as? JSONArray, MAX_KIND_CATEGORIES)
+            val emojiCategoryIds = emojiCategories.mapTo(HashSet()) { it.id }
+            val emojis = entries(root.opt("emojis") as? JSONArray, MAX_EMOJI_SETS) { o, id -> emoji(o, id, emojiCategoryIds, target) }
             val generated = (root.opt("generated") as? String)?.takeIf { STAMP.matches(it) }.orEmpty()
             return Parsed.Ok(
                 StoreIndex(
                     target.storeId, serial, generated, date(root.opt("expires")), revoked, categories, themes,
-                    packCategories, packs, wallpaperCategories, wallpapers,
+                    packCategories, packs, wallpaperCategories, wallpapers, emojiCategories, emojis,
                 ),
             )
         }
@@ -355,6 +391,42 @@ data class StoreIndex(
                 fileSha256 = sha,
                 thumb = thumb,
                 preview = asset(o.opt("preview"), base + "preview.webp"),
+                usable = minApp <= target.versionCode,
+            )
+        }
+
+        private fun emoji(o: JSONObject, id: String, categoryIds: Set<String>, target: StoreTarget): StoreEmoji? {
+            val version = (o.opt("version") as? Int)?.takeIf { it in 1..1_000_000 } ?: return null
+            val name = text(o.opt("name"), NAME_MAX).takeIf { it.isNotEmpty() } ?: return null
+            val author = text(o.opt("author"), AUTHOR_MAX).takeIf { it.isNotEmpty() } ?: return null
+            val category = (o.opt("category") as? String)?.takeIf { it in categoryIds } ?: return null
+            val minApp = (o.opt("minApp") as? Int)?.takeIf { it >= 1 } ?: return null
+            val file = o.opt("file") as? JSONObject ?: return null
+            val url = StoreKind.EMOJI.releaseUrl(target, id, version)
+            if (file.opt("url") != url) return null
+            val size = (file.opt("size") as? Int)?.takeIf { it in 1..MAX_FILE_BYTES } ?: return null
+            val sha = hex64(file.opt("sha256")) ?: return null
+            val base = StoreKind.EMOJI.siteFolder(id, version)
+            val thumb = asset(o.opt("thumb"), base + "thumb.webp") ?: return null
+            return StoreEmoji(
+                id = id,
+                version = version,
+                name = name,
+                author = author,
+                description = text(o.opt("description"), DESCRIPTION_MAX),
+                category = category,
+                added = date(o.opt("added")),
+                updated = date(o.opt("updated")),
+                minApp = minApp,
+                tags = tags(o.opt("tags")),
+                emojiVersion = (o.opt("emojiVersion") as? String)?.takeIf { EMOJI_VERSION.matches(it) }.orEmpty(),
+                licence = (o.opt("licence") as? String)?.takeIf { SPDX.matches(it) }.orEmpty(),
+                emojiCount = (o.opt("pictures") as? Int)?.takeIf { it in 1..EmojiSetFile.MAX_COUNT } ?: 0,
+                fileUrl = url,
+                fileSize = size.toLong(),
+                fileSha256 = sha,
+                thumb = thumb,
+                shots = shots(o.opt("shots"), base),
                 usable = minApp <= target.versionCode,
             )
         }

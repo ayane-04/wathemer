@@ -2,8 +2,6 @@
 package com.wathemer.app.settings.pages
 
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -25,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +51,7 @@ import com.wathemer.app.R
 import com.wathemer.app.settings.components.ConfirmDialog
 import com.wathemer.app.settings.nav.Screen
 import com.wathemer.app.settings.prefs.ChatWallpaperLibrary
+import com.wathemer.app.settings.prefs.EmojiSetLibrary
 import com.wathemer.app.settings.prefs.IconPackLibrary
 import com.wathemer.app.settings.prefs.Prefs
 import com.wathemer.app.settings.registry.Setting
@@ -82,7 +80,6 @@ import com.wathemer.app.util.IconBalance
 import com.wathemer.app.util.IconPacks
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ── Extras ──
@@ -91,10 +88,12 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ExtrasPage() {
     val prefs = LocalPageHost.current.prefs
+    val context = LocalContext.current
     TonalPage(Screen.Extras) {
         group {
             pageRow(Screen.ExtrasFonts, state = { fontLabel(prefs) })
             pageRow(Screen.ExtrasIcons, state = { iconPackLabel(prefs) })
+            pageRow(Screen.ExtrasEmoji, state = { EmojiSetLibrary.label(context, prefs) })
             pageRow(Screen.ExtrasEffects)
             pageRow(Screen.ExtrasWae)
         }
@@ -154,43 +153,20 @@ private class IconChoice(val id: String, val label: String, val imported: IconPa
 
 private val IconWord = TextStyle(fontSize = 13.sp, color = TonalColors.Muted)
 
-/** Everything here is read when WhatsApp starts, so changes need a restart. */
+/** The pack and its sizes are read when WhatsApp starts, so they need a restart; the notification icon is read per notification, the home screen icon never. */
 @Composable
 fun ExtrasIconsPage() {
     val host = LocalPageHost.current
     val prefs = host.prefs
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var importing by remember { mutableStateOf(false) }
     var imported by remember { mutableStateOf(IconPackLibrary.list(context, prefs)) }
     var chosen by remember { mutableStateOf(IconPacks.resolve(prefs.iconPack, imported.map { it.id })) }
     var pendingRemove by remember { mutableStateOf<IconPacks.Imported?>(null) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null || importing) return@rememberLauncherForActivityResult
-        importing = true
-        scope.launch {
-            // Off main: the picker accepts any file of any size, and the copy and the decode of every icon both block.
-            val result = withContext(Dispatchers.IO) { IconPackLibrary.import(context, prefs, uri) }
-            importing = false
-            when (result) {
-                is IconPackLibrary.ImportResult.Done -> {
-                    imported = IconPackLibrary.list(context, prefs)
-                    // A pending choice this file's pack answers becomes the chosen one.
-                    chosen = IconPacks.resolve(prefs.iconPack, imported.map { it.id })
-                    val name = result.entry.name
-                    val more = result.problems.size - 1
-                    when {
-                        result.problems.isEmpty() -> host.onMessage(if (result.replaced) "$name updated." else "$name added.")
-                        else -> host.onLongMessage("$name added. ${result.problems.first()}" + if (more > 0) " And $more more." else "")
-                    }
-                }
-                is IconPackLibrary.ImportResult.Refused -> host.onLongMessage(result.reason)
-                IconPackLibrary.ImportResult.Unreadable -> host.onMessage("Couldn't read that file.")
-                IconPackLibrary.ImportResult.TooLarge -> host.onMessage("That file is too big for an icon pack.")
-                IconPackLibrary.ImportResult.Full -> host.onMessage("You can keep ${IconPacks.MAX_IMPORTED} icon packs. Remove one first.")
-            }
-        }
+    val importer = rememberIconPackImport {
+        imported = IconPackLibrary.list(context, prefs)
+        // A pending choice this file's pack answers becomes the chosen one.
+        chosen = IconPacks.resolve(prefs.iconPack, imported.map { it.id })
     }
 
     val choices = listOf(IconChoice(IconPacks.DEFAULT, "Default", null)) + imported.map { IconChoice(it.id, it.name, it) }
@@ -211,18 +187,21 @@ fun ExtrasIconsPage() {
             iconSizeSlider(Setting.ICONS_ICON_SIZE, appSize) { chosen != IconPacks.DEFAULT }
         }
         group {
+            pageRow(Screen.ExtrasNotificationIcon, state = { notifIconLabel(prefs) })
+            pageRow(Screen.ExtrasHomeIcon, state = { homeIconLabel(prefs) })
+        }
+        group {
             actionRow("explore", { "Explore" }, lead = { GlyphChip(Glyph.Store, Tone.forKey("store")) }, setting = Setting.ICONS_EXPLORE) {
                 host.nav.push(Screen.ThemeStoreIcons)
             }
-            actionRow("import", { "Import icon pack" }, glyph = Glyph.Plus, setting = Setting.ICONS_IMPORT_PACK) {
-                if (!importing) picker.launch("*/*")
-            }
+            actionRow("import", { "Import icon pack" }, glyph = Glyph.Plus, setting = Setting.ICONS_IMPORT_PACK) { importer.start() }
+            actionRow("guide", { Screen.ExtrasIconGuide.title }, glyph = Glyph.Info) { host.nav.push(Screen.ExtrasIconGuide) }
         }
         if (imported.isNotEmpty()) {
             heading("Your icon packs")
             group {
                 for (entry in imported) {
-                    tile("pack:${entry.stamp}") { UserPackRow(entry.name) { pendingRemove = entry } }
+                    tile("pack:${entry.id}") { UserPackRow(entry.name) { pendingRemove = entry } }
                 }
             }
         }
@@ -243,6 +222,7 @@ fun ExtrasIconsPage() {
             onDismiss = { pendingRemove = null },
         )
     }
+    importer.ReportDialog()
 }
 
 private fun GroupScope.iconSizeSlider(setting: Setting, value: PrefValue<Int>, enabled: () -> Boolean) {
@@ -367,10 +347,13 @@ fun ExtrasEffectsPage() {
     val rate = rememberPref({ prefs.reactRate }, { prefs.reactRate = it })
     // The wallpaper reaction and both glints are AGSL; the rest of the page works on any Android.
     val agsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    // A wallpaper is there to react when the global one is set or any chat has its own; the file list is read once on entry, as the Wallpaper page does.
+    // A wallpaper is there to react when the global one or the chat screen one reaches the chats, or any chat has its own; the files are read once on entry, as the Wallpaper page does.
     val context = LocalContext.current
     val chatWallpapers = remember { ChatWallpaperLibrary.list(context, prefs).isNotEmpty() }
-    val wallpaperReady = prefs.wallpaperEnabled && (!prefs.wallpaperPath.isNullOrBlank() || chatWallpapers)
+    val chatScreen = remember { ChatWallpaperLibrary.chatScreen(context, prefs) }
+    val globalInChats = !prefs.wallpaperPath.isNullOrBlank() && ChatWallpaperLibrary.wallpaperInChats(prefs.wallpaperHomeOnly)
+    val sharedInChats = ChatWallpaperLibrary.pictureFor(null, chatScreen, prefs.wallpaperHomeOnly) != null
+    val wallpaperReady = prefs.wallpaperEnabled && (globalInChats || chatWallpapers || sharedInChats)
     TonalPage(Screen.ExtrasEffects) {
         group {
             switchRow(Setting.FX_SNOWFALL, checked = { snow.value }, onCheckedChange = { snow.set(it) })
@@ -401,7 +384,14 @@ fun ExtrasEffectsPage() {
             RateChoice(rate)
         }
         note("reactAndroid") { if (!agsl) NoteRow("The wallpaper reaction and the glints need Android 13 or newer.") }
-        note("reactNeedsWallpaper") { if (agsl && !wallpaperReady) NoteRow("The wallpaper reaction needs a WaThemer wallpaper.") }
+        note("reactNeedsWallpaper") {
+            if (agsl && !wallpaperReady) {
+                NoteRow(
+                    if (prefs.wallpaperEnabled && prefs.wallpaperHomeOnly && !prefs.wallpaperPath.isNullOrBlank()) "With Only enable for homescreen on, only a chat's own wallpaper or the ${ChatWallpaperLibrary.CHAT_SCREEN_NAME} reacts."
+                    else "The wallpaper reaction needs a WaThemer wallpaper.",
+                )
+            }
+        }
         note("reactGlass") {
             if (agsl && !prefs.glassEnabled) NoteRow("The glints need Liquid Glass to be on.")
             else if (agsl && !prefs.glassBubbles) NoteRow("Bubble glint also needs Glass for bubbles.")

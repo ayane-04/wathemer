@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import com.wathemer.app.BuildConfig
 import com.wathemer.app.hooks.ColorSeeds
+import com.wathemer.app.util.FillGradient
 import com.wathemer.app.util.IconPacks
 import java.io.File
 import java.io.FileOutputStream
@@ -331,6 +332,8 @@ object ThemeLibrary {
         doc.colors?.let { colors ->
             // Clear then set in one commit: a colour the theme does not carry has to go, or two themes mix.
             clear += Prefs.THEME_COLOR_KEYS
+            // A gradient belongs to its first colour, so it goes with the colours unless the theme brings it back.
+            clear += FillGradient.KEYS
             for ((key, argb) in colors) {
                 values[key] = when (key) {
                     Prefs.KEY_PRIMARY -> ColorSeeds.dodgeCollision(argb, ColorSeeds.PRIMARY)
@@ -338,6 +341,12 @@ object ThemeLibrary {
                     Prefs.KEY_TEXT -> ColorSeeds.dodgeCollision(argb, ColorSeeds.TEXT)
                     else -> argb
                 }
+            }
+            for ((key, g) in doc.gradients.orEmpty()) {
+                if ((colors[key] ?: 0) == 0 || g.to == 0) continue
+                values[FillGradient.toKey(key)] = g.to
+                values[FillGradient.dirKey(key)] = g.dir
+                if (key in FillGradient.BUBBLE_KEYS) values[FillGradient.modeKey(key)] = g.mode
             }
         }
 
@@ -414,6 +423,8 @@ object ThemeLibrary {
             values[Prefs.KEY_GLASS_IMMERSIVE_NAV] = g.immersiveNav
             values[Prefs.KEY_GLASS_IOS_STYLE] = g.iosStyle
             values[Prefs.KEY_GLASS_BUBBLES] = g.glassBubbles
+            values[Prefs.KEY_GLASS_BUBBLE_TINT] = g.bubbleTint
+            values[Prefs.KEY_GLASS_TAB_CARDS] = g.tabCards
         }
     }
 
@@ -471,6 +482,12 @@ object ThemeLibrary {
             val v = prefs.getOverride(key)
             if (v == 0 && key !in ZERO_IS_A_COLOUR) continue
             colors[key] = v
+        }
+        // As stored, whatever glass draws of it; a fill with no first colour reads as none.
+        val gradients = LinkedHashMap<String, ThemeGradient>()
+        for (key in FillGradient.FILL_KEYS) {
+            val g = FillGradient.read(key, glass = false) { prefs.getOverride(it) } ?: continue
+            gradients[key] = ThemeGradient(g.to, g.dir, g.mode)
         }
         // Built from the key list rather than by hand, so a flag added there cannot be left out of an export.
         val flags = Prefs.THEME_FLAG_KEYS.associateWith { key ->
@@ -547,8 +564,11 @@ object ThemeLibrary {
                 immersiveNav = prefs.glassImmersiveNav,
                 iosStyle = prefs.glassIosStyle,
                 glassBubbles = prefs.glassBubbles,
+                bubbleTint = prefs.glassBubbleTint,
+                tabCards = prefs.glassTabCards,
                 enabled = prefs.glassEnabled,
             ),
+            gradients = gradients.takeIf { it.isNotEmpty() },
         )
     }
 

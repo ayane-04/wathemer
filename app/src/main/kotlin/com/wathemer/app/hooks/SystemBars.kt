@@ -12,7 +12,9 @@ import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import com.wathemer.app.hooks.wallpaper.WallpaperImage
 import com.wathemer.app.settings.prefs.Prefs
+import com.wathemer.app.util.FillGradient
 import com.wathemer.app.util.HostPackages
+import com.wathemer.app.util.PhotoViewers
 import de.robv.android.xposed.XposedBridge
 
 object SystemBars {
@@ -58,7 +60,7 @@ object SystemBars {
             HookLog.hit("lifecycle/windowFocus")
             if (!shouldTheme(a)) return@addOnWindowFocusChangeListener
             // Silent: the next focus gain applies the icons again.
-            runCatching { applyIcons(a, resolveStatusColor()) }.onFailure { }
+            runCatching { applyIcons(a, resolveStatusColor(), resolveStatusGradient()) }.onFailure { }
         }
     }
 
@@ -87,13 +89,16 @@ object SystemBars {
         if (!xprefs.getBoolean(Prefs.KEY_SYSTEM_BARS_ENABLED, false)) return false
         val name = a.javaClass.simpleName.lowercase()
         if (IMMERSIVE_DENYLIST.any { name.contains(it) }) return false
+        // A photo viewer's status bar shows its photo's backdrop or WhatsApp's black, never a strip of ours.
+        if (PhotoViewers.isViewer(a.javaClass.name)) return false
         return true
     }
 
     private fun apply(a: Activity) {
         val statusColor = resolveStatusColor()
-        runCatching { paintStatusStrip(a, statusColor) }.onFailure { Log.w(LOGTAG, "status strip: ${it.message}") }
-        applyIcons(a, statusColor)
+        val grad = resolveStatusGradient()
+        runCatching { paintStatusStrip(a, statusColor, grad) }.onFailure { Log.w(LOGTAG, "status strip: ${it.message}") }
+        applyIcons(a, statusColor, grad)
     }
 
     // ── Colour resolution (0 override = cascade) ───────────────────────────
@@ -104,8 +109,15 @@ object SystemBars {
         return xprefs.getInt(Prefs.KEY_PRIMARY, Prefs.DEFAULT_PRIMARY)
     }
 
+    /** The gradient of the colour [resolveStatusColor] lands on; the accent is never one. */
+    private fun resolveStatusGradient(): FillGradient? = when {
+        xprefs.getInt(Prefs.OVR_STATUS_BAR_BG, 0) != 0 -> GradientFills.read(xprefs, Prefs.OVR_STATUS_BAR_BG)
+        xprefs.getInt(Prefs.OVR_TOOLBAR_BG, 0) != 0 -> GradientFills.read(xprefs, Prefs.OVR_TOOLBAR_BG)
+        else -> null
+    }
+
     // ── Status strip: our own inset-height View ────────────────────────────
-    private fun paintStatusStrip(a: Activity, color: Int) {
+    private fun paintStatusStrip(a: Activity, color: Int, grad: FillGradient?) {
         val parent = contentParent(a) ?: return
         val h = statusInsetHeight(a)
         if (h <= 0) return
@@ -117,18 +129,27 @@ object SystemBars {
         (strip.layoutParams as? FrameLayout.LayoutParams)?.let {
             if (it.height != h || it.gravity != Gravity.TOP) { it.height = h; it.gravity = Gravity.TOP; strip.layoutParams = it }
         }
-        strip.setBackgroundColor(color)
+        if (grad == null) strip.setBackgroundColor(color)
+        else if ((strip.background as? GradientFill)?.gradient != grad) strip.background = GradientFill.rect(grad)
         if (existing == null) parent.addView(strip)
         strip.bringToFront()   // draw over the (transparent, fitsSystemWindows-padded) status gap
+        // A strip that cascades to the toolbar's gradient carries it on, so the header shows one fill from the window's top.
+        val carries = grad != null && xprefs.getInt(Prefs.OVR_STATUS_BAR_BG, 0) == 0
+        GradientFills.stripCarries(a.window.decorView, if (carries) strip else null)
     }
 
     // ── Icons (light/dark): WindowInsetsController, the live A15 API ───────
-    private fun applyIcons(a: Activity, statusColor: Int) {
+    private fun applyIcons(a: Activity, statusColor: Int, grad: FillGradient?) {
         if (!xprefs.getBoolean(Prefs.KEY_SYSTEM_BAR_AUTO_ICONS, true)) return
         val ctrl: WindowInsetsController = a.window.insetsController ?: return
+        // Each ink is judged at its worse end of what the strip shows; with this linear luma, dark wins when the two ends average above the middle.
+        val light = if (grad != null) {
+            val ends = GradientFills.stripEnds(a.window.decorView) ?: intArrayOf(grad.from, grad.to)
+            luminance(ends[0]) + luminance(ends[1]) > 1f
+        } else luminance(statusColor) > 0.5f
         // LIGHT_STATUS_BARS means light bg, dark icons. Mask only that bit so the nav bar stays untouched.
         ctrl.setSystemBarsAppearance(
-            if (luminance(statusColor) > 0.5f) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
+            if (light) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
         )
     }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.wathemer.app.hooks.ColorSeeds
+import com.wathemer.app.util.EmojiSets
+import com.wathemer.app.util.FillGradient
 import com.wathemer.app.util.IconBalance
 import com.wathemer.app.util.IconPacks
 import java.io.File
@@ -115,6 +117,16 @@ class Prefs(
         get() = sp.getBoolean(KEY_MESSAGE_EFFECTS_EVERY_TIME, false)
         set(value) { commitBoolean(KEY_MESSAGE_EFFECTS_EVERY_TIME, value) }
 
+    /** A blurred copy of the photo behind the photo viewer's bars; the hook reads it as each viewer opens, and a theme never carries it. */
+    var photoViewerBackdrop: Boolean
+        get() = sp.getBoolean(KEY_PHOTO_VIEWER_BACKDROP, false)
+        set(value) { commitBoolean(KEY_PHOTO_VIEWER_BACKDROP, value) }
+
+    /** Without glass, the call bar and a voice message's bar in a plain capsule; off keeps WhatsApp's own bars, and a theme never carries it. */
+    var barPlates: Boolean
+        get() = sp.getBoolean(KEY_BAR_PLATES, false)
+        set(value) { commitBoolean(KEY_BAR_PLATES, value) }
+
     /** What the wallpaper does when a message arrives, one of [REACT_WALLPAPER_IDS]; Off is the absent key, and a theme never carries it. */
     var reactWallpaper: String
         get() = sp.getString(KEY_REACT_WALLPAPER, REACT_OFF)?.takeIf { it in REACT_WALLPAPER_IDS } ?: REACT_OFF
@@ -199,6 +211,11 @@ class Prefs(
     var wallpaperBlur: Int
         get() = sp.getInt(KEY_WALLPAPER_BLUR, 0)
         set(value) { commitInt(KEY_WALLPAPER_BLUR, value.coerceIn(0, 150)) }
+
+    /** Only enable for homescreen: a chat with no picture of its own shows the chat screen wallpaper, else WhatsApp's. Read as each chat opens; a theme never carries it. */
+    var wallpaperHomeOnly: Boolean
+        get() = sp.getBoolean(KEY_WALLPAPER_HOME_ONLY, false)
+        set(value) { commitBoolean(KEY_WALLPAPER_HOME_ONLY, value) }
 
     /** Liquid Glass master switch. Read once at hook-install time, so it only takes effect on the next WhatsApp start. */
     var glassEnabled: Boolean
@@ -340,6 +357,11 @@ class Prefs(
         get() = sp.getBoolean(KEY_GLASS_NAV_DROPLET, GlassDefaults.NAV_DROPLET)
         set(value) { commitBoolean(KEY_GLASS_NAV_DROPLET, value) }
 
+    /** The glass cards behind the Chats, Updates, Communities and Calls lists; off leaves their rows on the wallpaper. */
+    var glassTabCards: Boolean
+        get() = sp.getBoolean(KEY_GLASS_TAB_CARDS, GlassDefaults.LIST_CARDS)
+        set(value) { commitBoolean(KEY_GLASS_TAB_CARDS, value) }
+
     /** The tab pages' cards run on under the tab bar, which shows the list through its glass. */
     var glassImmersiveNav: Boolean
         get() = sp.getBoolean(KEY_GLASS_IMMERSIVE_NAV, GlassDefaults.IMMERSIVE_NAV)
@@ -350,10 +372,20 @@ class Prefs(
         get() = sp.getBoolean(KEY_GLASS_IOS_STYLE, GlassDefaults.IOS_STYLE)
         set(value) { commitBoolean(KEY_GLASS_IOS_STYLE, value) }
 
+    /** The bubble colours tint the bubbles' glass, in both glass styles. */
+    var glassBubbleTint: Boolean
+        get() = sp.getBoolean(KEY_GLASS_BUBBLE_TINT, GlassDefaults.BUBBLE_TINT)
+        set(value) { commitBoolean(KEY_GLASS_BUBBLE_TINT, value) }
+
     /** The home tabs' order, kept on this phone: a theme never moves someone's tabs. */
     var glassTabOrder: String
         get() = sp.getString(KEY_GLASS_TAB_ORDER, "") ?: ""
         set(value) { commitStringOrRemove(KEY_GLASS_TAB_ORDER, value.ifBlank { null }) }
+
+    /** The You tab row, 0 Default, 1 Show, 2 Hide, kept on this phone like the tab order; any other value reads as Default, never as Hide. */
+    var glassYouTab: Int
+        get() = sp.getInt(KEY_GLASS_YOU_TAB, 0).takeIf { it in 0..2 } ?: 0
+        set(value) { commitInt(KEY_GLASS_YOU_TAB, value.takeIf { it in 0..2 } ?: 0) }
 
     /** A Customize Screens choice, kept on this phone like the tab order. */
     fun screenOption(key: String, default: String): String = sp.getString(key, default) ?: default
@@ -401,6 +433,26 @@ class Prefs(
         get() = sp.getInt(KEY_UPDATE_SIZE, 0)
         set(value) { commitInt(KEY_UPDATE_SIZE, value) }
 
+    /** The home screen icon's choice as stored, read through HomeIcon.choice; only this app reads it. */
+    var homeIcon: String
+        get() = sp.getString(KEY_HOME_ICON, "") ?: ""
+        set(value) { commitStringOrRemove(KEY_HOME_ICON, value.ifEmpty { null }) }
+
+    /** The Colour choice's colour, null until one is picked. */
+    var homeIconColour: Int?
+        get() = if (sp.contains(KEY_HOME_ICON_COLOUR)) sp.getInt(KEY_HOME_ICON_COLOUR, 0) else null
+        set(value) { if (value == null) commitStringOrRemove(KEY_HOME_ICON_COLOUR, null) else commitInt(KEY_HOME_ICON_COLOUR, value) }
+
+    /** Your picture keeps WhatsApp's logo on top of it. */
+    var homeIconLogo: Boolean
+        get() = sp.getBoolean(KEY_HOME_ICON_LOGO, true)
+        set(value) { commitBoolean(KEY_HOME_ICON_LOGO, value) }
+
+    /** What the last Apply laid on the phone, as HomeIcon.descriptor writes it; empty is WhatsApp's own. */
+    var homeIconApplied: String
+        get() = sp.getString(KEY_HOME_ICON_APPLIED, "") ?: ""
+        set(value) { commitStringOrRemove(KEY_HOME_ICON_APPLIED, value.ifEmpty { null }) }
+
     /** JSON list of chat wallpapers, written here and parsed by the hook through the same library; never part of a theme. */
     var chatWallpapers: String
         get() = sp.getString(KEY_CHAT_WALLPAPERS, "") ?: ""
@@ -410,6 +462,11 @@ class Prefs(
     var chatWallpaperSeq: Int
         get() = sp.getInt(KEY_CHAT_WALLPAPER_SEQ, 0)
         set(value) { commitInt(KEY_CHAT_WALLPAPER_SEQ, value) }
+
+    /** The chat screen wallpaper in the chat wallpaper list's shape, written and parsed through the same library; never part of a theme. */
+    var chatScreenWallpaper: String
+        get() = sp.getString(KEY_CHAT_SCREEN_WALLPAPER, "") ?: ""
+        set(value) { commitStringOrRemove(KEY_CHAT_SCREEN_WALLPAPER, value.ifBlank { null }) }
 
     /** The Chat themes switch; off means no menu item, no hook and no chat theme applied. Not part of a theme. */
     var chatThemesEnabled: Boolean
@@ -441,6 +498,26 @@ class Prefs(
         get() = sp.getInt(KEY_ICON_PACK_SEQ, 0)
         set(value) { commitInt(KEY_ICON_PACK_SEQ, value) }
 
+    /** The chosen emoji set's id, "" for WhatsApp's own; kept while the set is not on this phone, so it comes back when fetched. */
+    var emojiSet: String
+        get() = EmojiSets.choice(sp.getString(KEY_EMOJI_SET, null))
+        set(value) { commitStringOrRemove(KEY_EMOJI_SET, EmojiSets.choice(value).ifEmpty { null }) }
+
+    /** JSON list of the emoji sets kept here, written by the settings app and read by the hook through the same parser; never part of a theme. */
+    var emojiSets: String
+        get() = sp.getString(KEY_EMOJI_SETS, "") ?: ""
+        set(value) { commitStringOrRemove(KEY_EMOJI_SETS, value.ifBlank { null }) }
+
+    /** Monotonic emoji set stamp. A removal must never free one: WhatsApp's copy and its map are named by it. */
+    var emojiSetSeq: Int
+        get() = sp.getInt(KEY_EMOJI_SET_SEQ, 0)
+        set(value) { commitInt(KEY_EMOJI_SET_SEQ, value) }
+
+    /** The set's pictures as a percent of the size WhatsApp draws them at; kept on this phone like the set itself. */
+    var emojiSize: Int
+        get() = EmojiSets.clampSize(sp.getInt(KEY_EMOJI_SIZE, EmojiSets.SIZE_DEFAULT))
+        set(value) { commitInt(KEY_EMOJI_SIZE, EmojiSets.clampSize(value)) }
+
     /** The pack's tab bar icons as a percent of their own size; kept on this phone like the tab order. */
     var iconSizeTab: Int
         get() = IconBalance.clampSize(sp.getInt(KEY_ICON_SIZE_TAB, IconBalance.SIZE_DEFAULT))
@@ -450,6 +527,26 @@ class Prefs(
     var iconSizeApp: Int
         get() = IconBalance.clampSize(sp.getInt(KEY_ICON_SIZE_APP, IconBalance.SIZE_DEFAULT))
         set(value) { commitInt(KEY_ICON_SIZE_APP, IconBalance.clampSize(value)) }
+
+    /** What the notification small icon is: empty for WhatsApp's own, "own" for a picture the user made, "b:" and a shape id for a built-in one; no theme carries it. */
+    val notifIcon: String
+        get() = sp.getString(KEY_NOTIF_ICON, "") ?: ""
+
+    /** The picture behind [notifIcon] as text; it stays while the choice goes back to WhatsApp's own, so the picture can be picked again. */
+    val notifIconMask: String
+        get() = sp.getString(KEY_NOTIF_ICON_MASK, "") ?: ""
+
+    /** The choice and its picture in one commit, so the hook never reads the one without the other. */
+    fun chooseNotifIcon(choice: String, mask: String) {
+        commitChecked(
+            KEY_NOTIF_ICON,
+            sp.edit().apply {
+                if (mask.isEmpty()) remove(KEY_NOTIF_ICON_MASK) else putString(KEY_NOTIF_ICON_MASK, mask)
+                if (choice.isEmpty()) remove(KEY_NOTIF_ICON) else putString(KEY_NOTIF_ICON, choice)
+            }.commit(),
+        )
+        Log.i(TAG, "chooseNotifIcon ${choice.ifEmpty { "WhatsApp's own" }}, picture ${mask.length} chars")
+    }
 
     /** Rewrites the retired flag and retired pack ids as their successors; true when it changed anything. Both read alike, so no restart is owed. */
     fun migrateIconPack(): Boolean {
@@ -525,11 +622,53 @@ class Prefs(
         commitInt(key, value)
     }
 
-    /** Stores a colour picked for an override and returns what was stored: 00000000 becomes [INVISIBLE_OVERRIDE]. */
+    /** Stores a colour picked for an override and returns what was stored: 00000000 becomes [INVISIBLE_OVERRIDE], and a fill goes solid. */
     fun applyOverride(key: String, picked: Int): Int {
+        if (key in FillGradient.FILL_KEYS) return applyFill(key, picked, null)
         val stored = if (picked == 0) INVISIBLE_OVERRIDE else picked
         setOverride(key, stored)
         return stored
+    }
+
+    /** Stores a picked fill in one commit, a gradient when [to] is given, and returns the first colour as stored; 00000000 at either end is kept as [INVISIBLE_OVERRIDE]. */
+    fun applyFill(key: String, from: Int, to: Int? = null, dir: Int = FillGradient.DIR_DOWN, mode: Int = FillGradient.MODE_INSIDE): Int {
+        val stored = if (from == 0) INVISIBLE_OVERRIDE else from
+        val fill = key in FillGradient.FILL_KEYS
+        val end = to?.takeIf { fill }?.let { if (it == 0) INVISIBLE_OVERRIDE else it }
+        val ok = sp.edit().apply {
+            putInt(key, stored)
+            if (end != null) {
+                putInt(FillGradient.toKey(key), end)
+                putInt(FillGradient.dirKey(key), dir.takeIf { it in FillGradient.DIR_DOWN..FillGradient.DIR_DOWN_LEFT } ?: FillGradient.DIR_DOWN)
+                // Only a bubble has a mode, so any other fill never holds one.
+                if (key in FillGradient.BUBBLE_KEYS) {
+                    putInt(FillGradient.modeKey(key), if (mode == FillGradient.MODE_SCREEN) mode else FillGradient.MODE_INSIDE)
+                } else {
+                    remove(FillGradient.modeKey(key))
+                }
+            } else if (fill) {
+                remove(FillGradient.toKey(key))
+                remove(FillGradient.dirKey(key))
+                remove(FillGradient.modeKey(key))
+            }
+        }.commit()
+        commitChecked(key, ok)
+        Log.i(TAG, "applyFill $key = #%08x".format(stored) + (end?.let { " to #%08x".format(it) } ?: " solid"))
+        return stored
+    }
+
+    /** Clears a fill and its gradient in one commit, so it follows the global colour again. */
+    fun clearFill(key: String) {
+        val ok = sp.edit().apply {
+            remove(key)
+            if (key in FillGradient.FILL_KEYS) {
+                remove(FillGradient.toKey(key))
+                remove(FillGradient.dirKey(key))
+                remove(FillGradient.modeKey(key))
+            }
+        }.commit()
+        commitChecked(key, ok)
+        Log.i(TAG, "clearFill $key")
     }
 
     /** Comma-separated list of ARGB ints, most-recent first, capped at MAX_RECENTS. */
@@ -551,6 +690,7 @@ class Prefs(
             remove(KEY_PRIMARY); remove(KEY_BACKGROUND); remove(KEY_TEXT)
             remove(KEY_UNREAD_ACCENT); remove(KEY_UNREAD_COUNT_TEXT)
             ALL_COLOR_OVERRIDE_KEYS.forEach { remove(it) }
+            FillGradient.KEYS.forEach { remove(it) }
         }.commit()
         commitChecked("resetToStock", ok)
         if (ok) Log.i(TAG, "resetToStock: cleared globals + ${ALL_COLOR_OVERRIDE_KEYS.size} overrides")
@@ -563,7 +703,7 @@ class Prefs(
     fun hasGlobalTheme(): Boolean =
         sp.contains(KEY_PRIMARY) || sp.contains(KEY_BACKGROUND) || sp.contains(KEY_TEXT)
 
-    /** Set the three globals and clear every ALL_COLOR_OVERRIDE_KEYS entry in one commit, so a preset leaves no colour token stale. */
+    /** Set the three globals and clear every colour override and gradient in one commit, so a preset leaves no colour token stale. */
     fun applyPresetFull(primary: Int, background: Int, text: Int) {
         val ok = sp.edit().apply {
             putInt(KEY_PRIMARY, primary)
@@ -572,6 +712,7 @@ class Prefs(
             remove(KEY_UNREAD_ACCENT)
             remove(KEY_UNREAD_COUNT_TEXT)
             ALL_COLOR_OVERRIDE_KEYS.forEach { remove(it) }
+            FillGradient.KEYS.forEach { remove(it) }
         }.commit()
         commitChecked("applyPresetFull", ok)
         if (ok) Log.i(TAG, "applyPresetFull: globals set + ${ALL_COLOR_OVERRIDE_KEYS.size} colour overrides cleared (primary=#%08x bg=#%08x text=#%08x)".format(primary, background, text))
@@ -750,11 +891,17 @@ class Prefs(
         /** Raised by commitChecked for each landed write outside [NO_RESTART_KEYS]; the settings app uses it to know a restart is owed. */
         var onWrite: (() -> Unit)? = null
 
-        /** Writes here owe WhatsApp no restart: this app alone reads them, the hook reads them as a chat opens, or the pack choice's own write raises it. */
+        /** Writes here owe WhatsApp no restart: this app alone reads them, the hook reads them as a chat, a photo viewer or a notification opens or as WhatsApp comes back, or the pack or emoji choice's own write raises it. */
         val NO_RESTART_KEYS = setOf(
+            KEY_HOME_ICON, KEY_HOME_ICON_COLOUR, KEY_HOME_ICON_LOGO, KEY_HOME_ICON_APPLIED,
             KEY_UPDATE_AUTO_CHECK, KEY_UPDATE_LAST_CHECK, KEY_UPDATE_VERSION, KEY_UPDATE_NOTES, KEY_UPDATE_URL,
             KEY_UPDATE_ASSET, KEY_UPDATE_SIZE, KEY_RECENTS, KEY_CHAT_WALLPAPERS, KEY_CHAT_WALLPAPER_SEQ,
             KEY_CHAT_THEMES, KEY_CHAT_THEME_SEQ, KEY_ICON_PACKS, KEY_ICON_PACK_SEQ,
+            KEY_EMOJI_SETS, KEY_EMOJI_SET_SEQ, KEY_EMOJI_SIZE,
+            KEY_PHOTO_VIEWER_BACKDROP,
+            KEY_WALLPAPER_HOME_ONLY,
+            KEY_CHAT_SCREEN_WALLPAPER,
+            KEY_NOTIF_ICON, KEY_NOTIF_ICON_MASK,
         )
 
         const val FILE = "com.wathemer.app_prefs"
@@ -766,6 +913,8 @@ class Prefs(
         const val KEY_EFFECT_SNOW = "effect_snow"
         const val KEY_MESSAGE_EFFECTS = "message_effects"
         const val KEY_MESSAGE_EFFECTS_EVERY_TIME = "message_effects_every_time"
+        const val KEY_PHOTO_VIEWER_BACKDROP = "photo_viewer_backdrop"
+        const val KEY_BAR_PLATES = "bar_plates"
 
         // Reactions to a new message. Kept on this phone: they cost frames, so a theme never switches them on.
         const val KEY_REACT_WALLPAPER = "react_wallpaper"
@@ -822,9 +971,19 @@ class Prefs(
         const val KEY_ICON_PACKS = "icon_packs"
         const val KEY_ICON_PACK_SEQ = "icon_pack_seq"
 
+        // The emoji set. The choice owes a restart, the list, its counter and the size do not, and a theme carries none of them.
+        const val KEY_EMOJI_SET = "emoji_set"
+        const val KEY_EMOJI_SETS = "emoji_sets"
+        const val KEY_EMOJI_SET_SEQ = "emoji_set_seq"
+        const val KEY_EMOJI_SIZE = "emoji_size"
+
         // The two icon size choices. Personal like the tab order, so no theme carries them.
         const val KEY_ICON_SIZE_TAB = "icon_size_tab"
         const val KEY_ICON_SIZE_APP = "icon_size_app"
+
+        // The notification icon and its picture. Personal like the sizes, and the hook reads them as each notification is built.
+        const val KEY_NOTIF_ICON = "notif_icon"
+        const val KEY_NOTIF_ICON_MASK = "notif_icon_mask"
 
         /** The retired on and off flag for the old iOS pack, still read so an older store keeps its look. */
         const val KEY_IOS_ICON_PACK = "ios_icon_pack"
@@ -916,6 +1075,7 @@ class Prefs(
         const val KEY_WALLPAPER_PATH    = "wallpaper_path"
         const val KEY_WALLPAPER_DIM     = "wallpaper_dim"
         const val KEY_WALLPAPER_BLUR    = "wallpaper_blur"
+        const val KEY_WALLPAPER_HOME_ONLY = "wallpaper_home_only"
 
         // Liquid Glass
         const val KEY_GLASS_ENABLED  = "glass_enabled"
@@ -938,9 +1098,11 @@ class Prefs(
         const val KEY_GLASS_EDGE_CLARITY = "glass_edge_clarity"
         const val KEY_GLASS_LIVE_CLARITY = "glass_live_clarity"
         const val KEY_GLASS_NAV_DROPLET = "glass_nav_droplet"
+        const val KEY_GLASS_TAB_CARDS = "glass_tab_cards"
         const val KEY_GLASS_IMMERSIVE_NAV = "glass_immersive_nav"
         const val KEY_GLASS_IOS_STYLE = "glass_ios_style"
         const val KEY_GLASS_TAB_ORDER = "glass_tab_order"
+        const val KEY_GLASS_YOU_TAB = "glass_you_tab"
         const val KEY_GLASS_ASSEMBLE = "glass_assemble"
         const val KEY_GLASS_ONE_BLUR = "glass_one_blur"
         const val KEY_GLASS_SMALL_OPTICS = "glass_small_optics"
@@ -950,6 +1112,7 @@ class Prefs(
         const val KEY_GLASS_BUBBLES = "glass_bubbles"
         const val KEY_GLASS_STILL_SKIPS_SCROLL = "glass_still_skips_scroll"
         const val KEY_GLASS_MEDIA_VIEWER = "glass_media_viewer"
+        const val KEY_GLASS_BUBBLE_TINT = "glass_bubble_tint"
 
         // ── Updates ───────────────────────────────────
         // Settings-app only; the hook never reads these and a theme file can never write them.
@@ -961,19 +1124,28 @@ class Prefs(
         const val KEY_UPDATE_ASSET      = "update_asset"
         const val KEY_UPDATE_SIZE       = "update_size"
 
+        // The home screen icon. Only this app reads these, a theme never carries them, and Reset to stock leaves them.
+        const val KEY_HOME_ICON         = "home_icon"
+        const val KEY_HOME_ICON_COLOUR  = "home_icon_colour"
+        const val KEY_HOME_ICON_LOGO    = "home_icon_logo"
+        const val KEY_HOME_ICON_APPLIED = "home_icon_applied"
+
         // Per-chat wallpapers. A jid is a fact about one phone, so neither key joins a theme set.
         const val KEY_CHAT_WALLPAPERS    = "chat_wallpapers"
         const val KEY_CHAT_WALLPAPER_SEQ = "chat_wallpaper_seq"
+
+        // The chat screen wallpaper. Its file lives on this phone beside the chats' pictures, so it joins no theme set either.
+        const val KEY_CHAT_SCREEN_WALLPAPER = "chat_screen_wallpaper"
 
         // Per-chat themes. Like the wallpapers they belong to one phone and join no theme set.
         const val KEY_CHAT_THEMES_ENABLED = "chat_themes_enabled"
         const val KEY_CHAT_THEMES         = "chat_themes"
         const val KEY_CHAT_THEME_SEQ      = "chat_theme_seq"
 
-        /** Lists of chats and imported packs: their length is logged, never their text. */
-        private val QUIET_KEYS = setOf(KEY_CHAT_WALLPAPERS, KEY_CHAT_THEMES, KEY_ICON_PACKS)
+        /** Lists of chats, the chat screen wallpaper, imported packs and emoji sets: their length is logged, never their text. */
+        private val QUIET_KEYS = setOf(KEY_CHAT_WALLPAPERS, KEY_CHAT_SCREEN_WALLPAPER, KEY_CHAT_THEMES, KEY_ICON_PACKS, KEY_EMOJI_SETS)
 
-        /** Every colour override key, the one list [applyPresetFull] clears. Every new colour key must be added here; structural keys stay out so presets keep them. */
+        /** Every colour override key; [applyPresetFull] clears these and the gradient keys. Every new colour key must be added here; structural keys stay out so presets keep them. */
         val ALL_COLOR_OVERRIDE_KEYS: List<String> = listOf(
             // Chat list
             OVR_CHATLIST_BG, OVR_ROW_NAME, OVR_ROW_PREVIEW, OVR_ROW_TIMESTAMP,
@@ -1027,6 +1199,7 @@ class Prefs(
             KEY_GLASS_LIVE_CLARITY, KEY_GLASS_NAV_DROPLET, KEY_GLASS_IMMERSIVE_NAV, KEY_GLASS_IOS_STYLE, KEY_GLASS_ASSEMBLE,
             KEY_GLASS_ONE_BLUR, KEY_GLASS_SMALL_OPTICS, KEY_GLASS_POPUP_MORPH, KEY_GLASS_ROW_OPTICS,
             KEY_GLASS_SHAPED_BUBBLES, KEY_GLASS_STILL_SKIPS_SCROLL, KEY_GLASS_MEDIA_VIEWER, KEY_GLASS_BUBBLES,
+            KEY_GLASS_BUBBLE_TINT, KEY_GLASS_TAB_CARDS,
         )
 
         /** The glass controls New Glass Style ignores: its pages grey them out and WhatsApp takes their shipped values. */
@@ -1046,7 +1219,9 @@ class Prefs(
                 KEY_CUSTOM_FONT, KEY_FONT_USER_FILE, KEY_FONT_USER_NAME, KEY_FONT_USER_STAMP,
                 // Carried in the glass section; a theme with no live wallpaper writes it off.
                 KEY_GLASS_ENABLED,
-            ) + THEME_GLASS_KEYS
+            ) + THEME_GLASS_KEYS +
+                // The gradient keys are no colours, so no colour list holds them and only this set lets a theme write them.
+                FillGradient.KEYS
             ).toSet()
 
         /** WA's own dark-mode colours, mostly UI display fallbacks. Not settings-only: SystemBars and WallpaperImage read them hook-side, so grep before repurposing. */

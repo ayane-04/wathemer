@@ -11,6 +11,7 @@ import com.wathemer.app.hooks.WaIds
 import com.wathemer.app.hooks.dispatch.ViewThemeDispatcher
 import com.wathemer.app.hooks.glass.CARD_RADIUS_DP
 import com.wathemer.app.hooks.glass.ChatsPage
+import com.wathemer.app.hooks.glass.LIST_CARDS
 import com.wathemer.app.hooks.glass.tagKey
 import com.wathemer.app.hooks.waId
 import com.wathemer.app.util.ScreenOptions
@@ -75,13 +76,23 @@ internal object ChatsListScreen {
         )
         if (wantTiles) step("tiles") { tiles = ChatsListTiles.arm(ids.row) }
         if (shape != "whatsapp") step("photoShape") { installPhotoShape(app, ids, shape) }
-        if (unread != "count") step("unread") { if (ChatsListMarks.arm(app, ids, unread)) marks = ChatsListMarks.needsList }
+        if (unread != "count") step("unread") { armUnread(app, ids, unread) }
         // The chips of a Tiles list need their ids too, whatever the chip style is.
         if (tiles || wantChips) {
             chipHostId = res.waId("conversations_swipe_to_reveal_filter_recycler_view", pkg)
             pinnedId = res.waId("conversations_filter_pinned_button_container", pkg)
         }
-        if (wantChips) step("chips") { segmented = ChatsListChips.arm(res, pkg, chipHostId, tiles) }
+        if (wantChips) step("chips") { segmented = ChatsListChips.arm(res, pkg, chipHostId, ScreenOpts.glass && (tiles || !LIST_CARDS)) }
+        if (!ScreenOpts.glass) step("plain") { ScreensPlainChats.install(marks, if (segmented) chipHostId else 0) }
+    }
+
+    /** Without glass the badges are scoped to the home page by its own ids, so the marks wait for those. */
+    private fun armUnread(app: Application, ids: ChatIds, unread: String) {
+        if (!ScreenOpts.glass && !ScreensPlainChats.arm(app)) {
+            HookLog.skip("screens/chatsList/unread", "the chats page's ids are missing")
+            return
+        }
+        if (ChatsListMarks.arm(app, ids, unread)) marks = ChatsListMarks.needsList
     }
 
     /** From the list card's sync: seats what the options draw behind the rows, and answers the clip corner, square once tiles replace the card. */
@@ -97,7 +108,7 @@ internal object ChatsListScreen {
     fun selectionRadius(row: View, normal: Float): Float =
         if (tiles && ChatsListTiles.isTileRow(row)) CARD_RADIUS_DP * row.resources.displayMetrics.density else normal
 
-    /** True for the chips that sit over bare wallpaper, which then carry their own blurred copy of it. */
+    /** True for the chips of a Tiles list, which sit over bare wallpaper and so carry their own blurred copy of it. */
     fun chipsSampled(host: View): Boolean = tiles && host.id != View.NO_ID && (host.id == chipHostId || host.id == pinnedId)
 
     /** The segmented capsule takes the whole row, or says no and leaves the pills. */

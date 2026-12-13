@@ -17,6 +17,7 @@ import com.wathemer.app.glass.GlassBubblePane
 import com.wathemer.app.glass.GlassParams
 import com.wathemer.app.glass.GlassView
 import com.wathemer.app.glass.RectList
+import com.wathemer.app.hooks.screens.InfoFullPhoto
 import com.wathemer.app.hooks.screens.InfoPages
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -36,6 +37,10 @@ internal var infoCollapsingPhotoId = 0
 internal var infoPictureId = 0
 
 internal var infoPhotoOverlayId = 0
+
+internal var infoTopShadeId = 0
+
+internal var infoBottomShadeId = 0
 
 internal var infoTitleId = 0
 
@@ -60,6 +65,8 @@ internal fun infoHeaderGlass(header: View) {
             val v = holder.findViewById<View>(id) ?: continue
             if (v.visibility != View.INVISIBLE) v.visibility = View.INVISIBLE
         }
+        hideShade(holder, infoTopShadeId)
+        hideShade(holder, infoBottomShadeId)
     }
     val sync = Runnable {
         hideBand.run()
@@ -72,6 +79,13 @@ internal fun infoHeaderGlass(header: View) {
         holder.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sync.run() }
         logOnce("info header band cleared")
     }
+}
+
+/** The cover's shades darken the header but not the strip above it, a step across the glass; hidden by alpha, as WhatsApp sets the bottom one's visibility with each cover. */
+private fun hideShade(header: ViewGroup, id: Int) {
+    if (id == 0) return
+    val v = header.findViewById<View>(id) ?: return
+    if (v.alpha != 0f) v.alpha = 0f
 }
 
 internal var infoSubjectId = 0
@@ -294,9 +308,11 @@ private fun syncInfoFade(header: ViewGroup) {
     val at = IntArray(2)
     header.getLocationOnScreen(at)
 
+    // Full photo's exact open height, which a learned maximum outlives once the photo leaves or the phone turns.
+    val open = InfoFullPhoto.openHeight(header).takeIf { it > 0 } ?: maxH
     // How far through the collapse we are: 0 at rest, 1 once the bar has finished shrinking.
-    val progress = ((maxH - h).toFloat() /
-        (maxH - header.dp(56f)).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val progress = ((open - h).toFloat() /
+        (open - header.dp(56f)).coerceAtLeast(1f)).coerceIn(0f, 1f)
     syncInfoTopPane(header, progress)
     if (InfoPages.backdrop) runCatching { InfoPages.syncBackdrop(header, progress) }.onFailure { logOnce("info photo backdrop threw: $it") }
     // Back and the menu take their glass with the collapsed bar's, never over the open header.
@@ -447,7 +463,7 @@ private var infoTailSeedL = 0f
 private var infoTailSeedR = 0f
 
 /** Half the gap between two stacked cards, applied at the top and bottom of each. */
-private const val INFO_CARD_GAP_DP = 5f
+internal const val INFO_CARD_GAP_DP = 5f
 
 private const val INFO_CARD_RADIUS_DP = 22f
 
@@ -667,13 +683,14 @@ private fun collectStackCards(stack: ViewGroup, out: RectList, insetX: Float, in
             return
         }
         if (infoHeaderPlaceholderId != 0 && card.id == infoHeaderPlaceholderId) {
-            // Hold its top for the next card, so the avatar and its name share one surface.
-            mergedTop = infoCardAt[1] + insetY
+            // The avatar and its name share the next card; under Full photo that card starts at the photo's foot, in the room below it.
+            val foot = InfoFullPhoto.photoFoot(card)
+            mergedTop = if (foot < 0) infoCardAt[1] + insetY else infoCardAt[1] + foot + insetY
             continue
         }
         val top = if (mergedTop.isNaN()) infoCardAt[1] + insetY else mergedTop
         mergedTop = Float.NaN
-        roundToPane(card, insetX, insetY)
+        roundToPane(card, insetX, insetY, top - infoCardAt[1])
         out.add(
             infoCardAt[0] + insetX,
             top,
@@ -683,17 +700,19 @@ private fun collectStackCards(stack: ViewGroup, out: RectList, insetX: Float, in
     }
 }
 
-/** Clip the card to the pane's rect so edge-to-edge content like the media strip cannot overhang it. */
-private fun roundToPane(card: View, insetX: Float, insetY: Float) {
+/** Clip the card to the pane's rect so edge-to-edge content like the media strip cannot overhang it; [top] is the rect's top in the card's pixels. */
+private fun roundToPane(card: View, insetX: Float, insetY: Float, top: Float) {
+    val t = top.toInt()
     val want = card.getTag(infoCardClipTag) as? PaneRound
     if (want == null) {
         val p = PaneRound(insetX, insetY, card.dp(INFO_CARD_RADIUS_DP))
+        p.needsRebuild(card.width, card.height, t)
         card.setTag(infoCardClipTag, p)
         card.outlineProvider = p
         card.clipToOutline = true
         card.invalidateOutline()
         return
     }
-    // Runs every frame; the invalidate must stay gated on a size change or it self-sustains a redraw loop.
-    if (want.needsRebuild(card.width, card.height)) card.invalidateOutline()
+    // Runs every frame; the invalidate must stay gated on a change or it self-sustains a redraw loop.
+    if (want.needsRebuild(card.width, card.height, t)) card.invalidateOutline()
 }

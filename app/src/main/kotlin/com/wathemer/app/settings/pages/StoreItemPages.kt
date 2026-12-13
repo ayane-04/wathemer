@@ -1,4 +1,4 @@
-// One store entry's page, a theme, an icon pack or a wallpaper, and the action pinned under it.
+// One store entry's page, a theme, an icon pack, a wallpaper or an emoji set, and the action pinned under it.
 package com.wathemer.app.settings.pages
 
 import android.content.Context
@@ -88,6 +88,7 @@ import com.wathemer.app.settings.tonal.TonalPress
 import com.wathemer.app.settings.tonal.TonalType
 import com.wathemer.app.store.StoreAsset
 import com.wathemer.app.store.StoreCategory
+import com.wathemer.app.store.StoreEmoji
 import com.wathemer.app.store.StoreIndex
 import com.wathemer.app.store.StoreItem
 import com.wathemer.app.store.StorePack
@@ -116,6 +117,7 @@ internal fun StoreItemPage(
             is StoreTheme -> ThemeEntry(item, index, have, downloads, onOpen, onMore)
             is StorePack -> PackEntry(item, index, have, downloads, onOpen, onMore)
             is StoreWallpaper -> WallpaperEntry(item, index, have, downloads, onOpen, onMore)
+            is StoreEmoji -> EmojiEntry(item, index, have, downloads, onOpen, onMore)
         }
     }
 }
@@ -304,6 +306,39 @@ private fun EntryDots(pager: PagerState, count: Int) {
     }
 }
 
+// ── An emoji set ─────────────────────────────────────────────────────────
+
+@Composable
+private fun EmojiEntry(
+    set: StoreEmoji,
+    index: StoreIndex,
+    have: StoreHave,
+    downloads: Map<String, StoreSession.Download>,
+    onOpen: (StoreItem) -> Unit,
+    onMore: () -> Unit,
+) {
+    val context = LocalContext.current
+    val shots = remember(set) { set.shots.ifEmpty { listOf(set.thumb) } }
+    val chips = remember(set, index) { emojiChips(set, categoryName(index.emojiCategories, set.category)) }
+    val facts = remember(set) { entryFacts(context, "Version ${set.version}", set.fileSize, "Updated", set.updated) }
+    val more = remember(set, index) { index.emojis.filter { it.id != set.id }.take(MAX_MORE) }
+
+    Spacer(Modifier.height(StripTop))
+    ShotStrip(shots)
+    // The bar already carries the set's name, so its words start at the author.
+    EntryText(
+        title = null,
+        byline = "by ${set.author}",
+        description = set.description,
+        descriptionTop = 0.dp,
+        chips = chips,
+        chipsKey = set.key,
+        facts = facts,
+        top = TextTop,
+    )
+    EntryShelf("More emoji sets", more, ShelfTop, have, downloads, onOpen, onMore)
+}
+
 // ── A wallpaper ──────────────────────────────────────────────────────────
 
 @Composable
@@ -420,7 +455,7 @@ private fun MockCard(snap: ThemeSnapshot?, picture: Bitmap?, content: @Composabl
 private fun HomeOverWallpaper(snap: ThemeSnapshot) {
     val tokens = remember(snap) { tokensOverWallpaper(snap) }
     Box(Modifier.fillMaxSize()) {
-        ChatWallpaper(Color(snap.background), Color(snap.text), snap)
+        ChatWallpaper(Color(snap.background), Color(snap.text), snap, inChat = false)
         WaHomePreview(tokens)
     }
 }
@@ -552,7 +587,7 @@ private fun EntryButton(label: String, onClick: () -> Unit) {
     ) { Text(label, style = TonalType.Button, color = LocalContentColor.current) }
 }
 
-/** The pack in use says so, with nothing to tap. */
+/** The pack or emoji set in use says so, with nothing to tap. */
 @Composable
 private fun EntryInUse() {
     Row(

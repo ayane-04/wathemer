@@ -53,8 +53,9 @@ import com.wathemer.app.settings.tonal.radioRow
 import com.wathemer.app.settings.tonal.sliderRow
 import com.wathemer.app.settings.tonal.switchRow
 import com.wathemer.app.settings.tonal.themeRow
+import com.wathemer.app.util.FillGradient
 
-private const val ROWS_HEIGHT = 2500
+private const val ROWS_HEIGHT = 2780
 private const val CONTROLS_HEIGHT = 1300
 
 @Preview(
@@ -112,6 +113,9 @@ private fun RowsSheet() {
             colourSample(Setting.TICKS_DELIVERED_TICK, 0xFFF0E5D6.toInt(), true)
             colourSample(Setting.TICKS_READ_TICK, 0xFF53BDEB.toInt(), false)
             colourSample(Setting.OUTGOING_BUBBLE_BACKGROUND, 0x6628C878, false)
+            colourSample(Setting.OUTGOING_BUBBLE_BACKGROUND, 0xFF7B5CFF.toInt(), false, FillGradient(0xFF7B5CFF.toInt(), 0xFFFF4F9A.toInt(), FillGradient.DIR_DOWN_RIGHT, FillGradient.MODE_INSIDE))
+            colourSample(Setting.INCOMING_BUBBLE_BACKGROUND, 0xFF00B09B.toInt(), false, FillGradient(0xFF00B09B.toInt(), 0xFF96C93D.toInt(), FillGradient.DIR_RIGHT, FillGradient.MODE_SCREEN))
+            colourSample(Setting.FAB_BACKGROUND, 0x807B5CFF.toInt(), false, FillGradient(0x807B5CFF.toInt(), 0x00FF4F9A, FillGradient.DIR_DOWN, FillGradient.MODE_INSIDE))
         }
 
         heading("Action and list rows")
@@ -123,6 +127,7 @@ private fun RowsSheet() {
                 { Setting.WALLPAPER_CHOOSE_AN_IMAGE.title },
                 lead = { LeadFrame { if (wallpaper != null) Image(wallpaper, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } },
             ) {}
+            actionRow("note", { Setting.WALLPAPER_CHAT_SCREEN.title }, glyph = Glyph.ChatWalls, note = { Setting.WALLPAPER_CHAT_SCREEN.subtitle }) {}
             themeRow("theme", "Bordeaux evening", "Wallpaper", Pair(0xFFC8A878.toInt(), 0xFF1A0E0F.toInt())) {}
             tile("wall") { ChatWallRow("Mom", "Dim 35% · Blur 0", wallpaper, 35) {} }
             tile("wall-none") { ChatWallRow("Work", "Dim 60% · Blur 20", null, 60) {} }

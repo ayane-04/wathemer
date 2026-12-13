@@ -19,6 +19,9 @@ object IconBalance {
     /** Slots whose host view is exactly the glyph's box, so like a tab glyph they are held to the fit. */
     val TIGHT_SLOTS: Set<String> = setOf("mute")
 
+    /** Slots whose stock box is a whole button with a normal-size icon in it, so the glyph gets an icon-sized square of the box. */
+    val ROOMY_SLOTS: Set<String> = setOf("call_dropdown")
+
     /** A stored size choice as the range allows it. */
     fun clampSize(percent: Int): Int = percent.coerceIn(SIZE_MIN, SIZE_MAX)
 
@@ -41,6 +44,12 @@ object IconBalance {
     fun zoom(balance: Float, fit: Float, tab: Boolean, tabPercent: Int, appPercent: Int): Float {
         val z = balance * clampSize(if (tab) tabPercent else appPercent) / 100f
         return if (z <= balance) z else min(z, max(fit, balance))
+    }
+
+    /** The part of a stock box [boxPx] on its longer side that [key]'s glyph is fitted into at [density]: an icon-sized square for a [ROOMY_SLOTS] slot, all of it for any other. */
+    fun boxShare(key: String, boxPx: Int, density: Float): Float {
+        if (key !in ROOMY_SLOTS || boxPx <= 0 || !(density > 0f)) return 1f
+        return min(1f, BOX_DP * density / boxPx)
     }
 
     /** How far ink spanning [x0],[y0] to [x1],[y1] in a [width] by [height] box zooms about the centre before it nears an edge. */

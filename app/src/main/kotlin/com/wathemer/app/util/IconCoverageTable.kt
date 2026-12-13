@@ -44,7 +44,7 @@ object IconCoverageTable {
         "atom=dot_two_loops_intersected_filled_24,ic_atom_pq,ic_automation_filled",
         "attach=ic_attach_file,ic_attach_file_alpha8",
         "audio_wave=ic_sticker_sound,vec_ic_action_voicechat,vec_ic_graphic_eq,vec_ic_graphic_eq_white," +
-        "vec_ic_voicechat,vertical_lines",
+        "vec_ic_link_speaker,vec_ic_voicechat,vertical_lines",
         "avatar=ic_settings_unfilled_avatar",
         "back=abc_ic_ab_back_material,ic_arrow_back,ic_arrow_back_alpha8,ic_arrow_back_white," +
         "ic_arrow_back_white_alpha8,ic_arrow_back_white_rtl,ic_back_shadow,ic_cam_back," +
@@ -540,13 +540,13 @@ object IconCoverageTable {
         "avatar_person_colorable_large,ic_attachment_contact,ic_person,ic_person_filled,ic_person_small," +
         "vec_ic_person_white,vec_phone_number_preview_placeholder_person,wa_ic_person",
         "person_add=ic_action_add_person_shadow,ic_person_add,ic_person_add_2,ic_person_add_3,ic_person_add_filled," +
-        "ic_person_add_large,ic_person_add_white,ic_person_add_white_filled,vec_ic_person_add_outline," +
-        "vec_ic_person_add_white,wds_ic_group_add",
+        "ic_person_add_large,ic_person_add_white,ic_person_add_white_filled,vec_ic_person_add_outline",
         "person_cancel=ic_person_cancel",
         "person_check=wa_ic_how_to_reg,wa_ic_person_check",
         "person_circle=ic_account_circle,ic_account_circle_white,vec_ic_account_circle,wa_ic_account_circle," +
         "wds_3p_account_circle",
         "person_circle_add=ic_account_circle_add",
+        "person_circle_add|person_add=vec_ic_person_add_white,wds_ic_group_add",
         "person_circle_off=ic_account_circle_off,wa_ic_account_circle_off",
         "person_off=ic_person_off",
         "person_pending=vec_ic_pending_participants,wds_ic_person_pending",
@@ -665,7 +665,7 @@ object IconCoverageTable {
         "shopping_cart=ic_hatch_shopify_cart,ic_shopping_cart,ic_shopping_cart_filled,ic_shopping_cart_small," +
         "ic_shopping_cart_white,vec_ic_shopping_cart",
         "side_panel=hatch_ic_side_navigation",
-        "sim_card=ic_sim_card",
+        "sim_card=caravan_ic_account_entry,ic_sim_card",
         "slash_command=ic_dash_toggle",
         "smartphone=backup_info_card_menu_phone,ic_mobile_recharge,ic_phone_android,ic_phone_camera,ic_phone_iphone," +
         "ic_pmta_mobile,vec_ic_phone,vec_ic_phone_android,vec_ic_upr_mobile_money_fallback," +
@@ -708,7 +708,7 @@ object IconCoverageTable {
         "store_search=ic_find_businesses,ic_find_businesses_alpha8",
         "suggested_groups=vec_ic_member_suggested_groups_inner",
         "summarize_ai=ic_summarize_ai,icn_summarization_android",
-        "swap_horizontal=ic_sync_alt,vec_ic_sync_alt",
+        "swap_horizontal=ic_sync_alt,profile_account_swap_horiz,vec_ic_sync_alt",
         "symbols=ic_emoji_symbols",
         "sync=ic_sync,ic_sync_gray,ic_sync_white,rotating_arrow,vec_ic_sync",
         "table=bot_rich_response_table_icon",
@@ -793,7 +793,7 @@ object IconCoverageTable {
     private val RTL_VARIANTS: Array<String> = arrayOf("vec_ic_videocam_with_chevron")
 
     /** A checksum of the names in table order, so ids kept for one table are never read for another. */
-    const val SIGNATURE: Int = 780552869
+    const val SIGNATURE: Int = 1153499414
 
     /** The key chains, as the rows wrote them: `emoji_sticker|emoji`. */
     val chains: Array<String>

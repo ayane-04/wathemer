@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.wathemer.app.settings.PendingRestart
 import com.wathemer.app.settings.tonal.TonalColors
 import com.wathemer.app.settings.tonal.TonalType
+import com.wathemer.app.util.RestartRules
 import com.wathemer.app.util.RestartWhatsApp
 
 // ── Shared design tokens ──────────────────────────────────────────────────
@@ -71,7 +72,7 @@ fun luminance(argb: Int): Float {
 
 // ── RestartBar: shown only while a change waits for WhatsApp to restart ──
 
-/** Restarts WhatsApp and reports the outcome; a success also clears the pending flag. */
+/** Restarts WhatsApp and reports the outcome; a success also clears the pending flag, and a restart that did not happen keeps it. */
 fun restartWhatsApp(context: Context, onMessage: (String) -> Unit) {
     RestartWhatsApp.restart(context) { result ->
         val msg = when (result) {
@@ -83,6 +84,14 @@ fun restartWhatsApp(context: Context, onMessage: (String) -> Unit) {
             }
             RestartWhatsApp.Result.NOT_INSTALLED -> "WhatsApp is not installed."
             RestartWhatsApp.Result.LAUNCH_FAILED -> "Couldn't start WhatsApp."
+            RestartWhatsApp.Result.NOT_RESTARTED -> {
+                // Nothing could stop it from here, so the user does: App info has the Force stop button.
+                if (RestartWhatsApp.openAppInfo(context)) {
+                    Toast.makeText(context, RestartRules.APP_INFO_TOAST, Toast.LENGTH_SHORT).show()
+                    return@restart
+                }
+                RestartRules.NOT_RESTARTED_MESSAGE
+            }
         }
         onMessage(msg)
     }

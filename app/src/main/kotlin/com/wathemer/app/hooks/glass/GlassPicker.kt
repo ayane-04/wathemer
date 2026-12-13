@@ -555,7 +555,7 @@ internal fun armLocationHeader(anchor: View) {
 }
 
 /** One band per window from the top edge to the bar's bottom, kept in folderBands so the capsule's tint splits with it. */
-private fun syncLocationBand(bar: View, label: String = "send location") {
+internal fun syncLocationBand(bar: View, label: String = "send location") {
     if (bar.width <= 0 || bar.height <= 0 || actionBarRootId == 0) return
     val abr = bar.rootView?.findViewById<View>(actionBarRootId) as? FrameLayout ?: return
     bar.getLocationOnScreen(locationBandAt)
@@ -593,7 +593,8 @@ private fun syncLocationBand(bar: View, label: String = "send location") {
             val c = abr.getChildAt(i)
             if (c === under.firstOrNull() || (under.size > 1 && c === under[1])) insertAt = i + 1
         }
-        if (insertAt == 0) logOnce("$label band: wallpaper views are not children of action_bar_root")
+        // A wallpaper lent from another window is no child here, and index 0 is its place.
+        if (insertAt == 0 && under[0].rootView === abr.rootView) logOnce("$label band: wallpaper views are not children of action_bar_root")
         abr.addView(
             band, insertAt,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, total).apply {

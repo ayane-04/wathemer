@@ -4,6 +4,7 @@ package com.wathemer.app.hooks.effects
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Application
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
@@ -251,8 +252,10 @@ internal object Reactions {
         listGlass = convBubbleBgRef?.get()?.active == true
         var life = 0
         val wall = if (kind != ReactionFx.NONE && !(silent && kind == ReactionFx.NUDGE)) wallpaperImageOf(lv) as? ReactiveWallpaperView else null
+        // Only a bitmap in this chat's own window moves: WhatsApp's wallpaper drawn in this app's layer is none, and home's is another window.
+        val ownPicture = wall != null && wall.rootView === lv.rootView && wall.drawable is BitmapDrawable
         // A blurred wallpaper is a RenderEffect: moving its picture would re-render the blur every frame, and a blur hides the water, so it stays still.
-        if (wall != null && !wall.blurred && wall.isAttachedToWindow && wall.isShown && wall.width > 0 && wall.height > 0) {
+        if (wall != null && ownPicture && !wall.blurred && wall.isAttachedToWindow && wall.isShown && wall.width > 0 && wall.height > 0) {
             ReactionFx.begin(kind, wall, originX, originY, density, silent)
             wallRef = WeakReference(wall)
             life = ReactionFx.lengthMs(kind)

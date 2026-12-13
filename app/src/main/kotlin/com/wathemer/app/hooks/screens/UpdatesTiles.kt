@@ -32,6 +32,9 @@ internal object UpdatesTiles {
     private const val PILL_AVATAR_TOP_DP = 14f
     private const val ADD_ROW_GAP_DP = 12f
 
+    /** Air between a card and the name under it, given up first when two lines would not fit. */
+    private const val NAME_GAP_DP = 6f
+
     /** The deepest an avatar sits under the page's list: a card's avatar in its container, tile, tray and row. */
     private const val PAGE_HOPS = 8
 
@@ -129,18 +132,20 @@ internal object UpdatesTiles {
         if ((root.parent as? View)?.id != i.statusList || !insideId(root, i.updatesList, 6)) return
         val group = root as? ViewGroup ?: return
         if (group.findViewById<View>(i.shimmer) != null) return
-        val preview = group.findViewById<View>(i.preview)
+        // A tile without a picture is a list row sharing the id, and keeps WhatsApp's own layout.
+        val preview = group.findViewById<View>(i.preview) ?: return
         val overlay = group.findViewById<View>(i.overlay)
         val name = group.findViewById<View>(i.name) as? TextView
         if (under) {
             val area = root.dp(UpdatesScreen.UNDER_NAME_DP).toInt()
-            bottomMargin(preview, area)
-            bottomMargin(overlay, area)
+            keepTop(preview, area)
+            keepTop(overlay, area)
             // The shade only exists to keep a name legible on the picture.
             if (overlay != null && overlay.alpha != 0f) overlay.alpha = 0f
             if (name != null) {
                 name.gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
                 name.setTextColor(if (isNight(root)) INK_NIGHT else INK_DAY)
+                fillBand(name, area)
             }
         } else if (pill && name != null) {
             name.gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
@@ -153,11 +158,25 @@ internal object UpdatesTiles {
         HookLog.hit(TILE)
     }
 
-    private fun bottomMargin(v: View?, px: Int) {
+    /** Gives up [px] at the bottom and keeps the tile's top; WhatsApp centres the picture, which uneven margins lift past the top. */
+    private fun keepTop(v: View?, px: Int) {
         val lp = v?.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-        if (lp.bottomMargin == px) return
+        val frame = lp as? FrameLayout.LayoutParams
+        val gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        if (lp.bottomMargin == px && (frame == null || frame.gravity == gravity)) return
         lp.bottomMargin = px
+        frame?.gravity = gravity
         v.layoutParams = lp
+    }
+
+    /** The name fills the band under the picture from its top, so one-line and two-line names start at the same height. */
+    private fun fillBand(name: TextView, area: Int) {
+        val gap = (area - 2 * name.lineHeight).coerceIn(0, name.dp(NAME_GAP_DP).toInt())
+        if (name.paddingTop != gap || name.paddingBottom != 0) name.setPadding(name.paddingLeft, gap, name.paddingRight, 0)
+        val lp = name.layoutParams ?: return
+        if (lp.height == area) return
+        lp.height = area
+        name.layoutParams = lp
     }
 
     /** A pill has no corner for a top-left avatar, so a card whose avatar is a direct child puts it top centre. */

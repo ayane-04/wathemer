@@ -15,7 +15,7 @@ import com.wathemer.app.hooks.GlyphProbe
 import com.wathemer.app.util.WeakKeyMap
 import kotlin.math.roundToInt
 
-/** For a vector the host asked for: the pack's glyph fitted into the box WhatsApp's own would have filled. */
+/** For a vector the host asked for: the pack's glyph fitted into the box WhatsApp's own would have filled, or into the share of it a slot is given. */
 internal class StockSizedGlyph private constructor(private var state: State, private val inner: Drawable) : Drawable(), Drawable.Callback {
 
     /** What a copy is made from; a new one stands in whenever mirroring or a tint is set, so a copy of this glyph matches it. */
@@ -28,6 +28,8 @@ internal class StockSizedGlyph private constructor(private var state: State, pri
         private val changing: Int,
         val tint: ColorStateList?,
         val blend: BlendMode?,
+        /** How much of the bounds the glyph is fitted into, about their centre. */
+        val share: Float,
     ) : ConstantState() {
 
         private val inkColour = ink
@@ -47,7 +49,7 @@ internal class StockSizedGlyph private constructor(private var state: State, pri
         }
 
         fun copy(mirrors: Boolean = this.mirrors, tint: ColorStateList? = this.tint, blend: BlendMode? = this.blend): State =
-            State(source, width, height, inkColour, mirrors, changing, tint, blend)
+            State(source, width, height, inkColour, mirrors, changing, tint, blend, share)
 
         override fun newDrawable(): Drawable = make()
 
@@ -71,7 +73,7 @@ internal class StockSizedGlyph private constructor(private var state: State, pri
             inner.bounds = bounds
             return
         }
-        val s = minOf(bounds.width().toFloat() / iw, bounds.height().toFloat() / ih)
+        val s = state.share * minOf(bounds.width().toFloat() / iw, bounds.height().toFloat() / ih)
         val w = (iw * s).roundToInt()
         val h = (ih * s).roundToInt()
         val l = bounds.left + (bounds.width() - w) / 2
@@ -137,8 +139,8 @@ internal class StockSizedGlyph private constructor(private var state: State, pri
     companion object {
         const val WHITE = -1
 
-        fun of(source: GlyphSource, width: Int, height: Int, ink: Int, mirrors: Boolean, changing: Int): StockSizedGlyph =
-            State(source, width, height, ink, mirrors, changing, null, null).make()
+        fun of(source: GlyphSource, width: Int, height: Int, ink: Int, mirrors: Boolean, changing: Int, share: Float): StockSizedGlyph =
+            State(source, width, height, ink, mirrors, changing, null, null, share).make()
     }
 }
 
@@ -243,22 +245,25 @@ internal object RasterCache {
     private val cache = LinkedHashMap<String, Bitmap>(32, 0.75f, true)
     private var bytes = 0L
 
-    /** The glyph fitted into a bitmap for a [width] by [height] box, in [ink] when it is one colour; null when no icon is that size. */
-    fun get(key: String, source: GlyphSource, width: Int, height: Int, densityDpi: Int, ink: Int): Bitmap? {
+    /** The glyph fitted into the middle [share] of a bitmap for a [width] by [height] box, in [ink] when it is one colour; null when no icon is that size. */
+    fun get(key: String, source: GlyphSource, width: Int, height: Int, densityDpi: Int, ink: Int, share: Float): Bitmap? {
         if (width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE) return null
         // A glyph drawn larger gets more pixels under a denser density tag, so the box it reads as is unchanged.
         val more = maxOf(1f, source.zoom)
         val bw = (width * more).roundToInt()
         val bh = (height * more).roundToInt()
-        val id = "$key|$width|$height|$densityDpi|${(more * 100).roundToInt()}|$ink"
+        val id = "$key|$width|$height|$densityDpi|${(more * 100).roundToInt()}|$ink|${(share * 1000).roundToInt()}"
         synchronized(cache) { cache[id]?.let { return it } }
         val glyph = source.newPlain()
         if (!source.colour && ink != 0) glyph.setTint(ink)
         val iw = glyph.intrinsicWidth
         val ih = glyph.intrinsicHeight
-        val s = if (iw > 0 && ih > 0) minOf(bw.toFloat() / iw, bh.toFloat() / ih) else 1f
-        val w = if (iw > 0) (iw * s).roundToInt().coerceAtLeast(1) else bw
-        val h = if (ih > 0) (ih * s).roundToInt().coerceAtLeast(1) else bh
+        // The bitmap keeps the box's size so it still reads as the stock's; only the glyph in it takes the share.
+        val fitW = bw * share
+        val fitH = bh * share
+        val s = if (iw > 0 && ih > 0) minOf(fitW / iw, fitH / ih) else 1f
+        val w = if (iw > 0) (iw * s).roundToInt().coerceAtLeast(1) else fitW.roundToInt().coerceAtLeast(1)
+        val h = if (ih > 0) (ih * s).roundToInt().coerceAtLeast(1) else fitH.roundToInt().coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
         bitmap.density = (densityDpi * more).roundToInt()
         val l = (bw - w) / 2

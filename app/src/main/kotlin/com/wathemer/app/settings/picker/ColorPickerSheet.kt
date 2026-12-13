@@ -200,62 +200,76 @@ internal fun ColorPickerContent(
                 .verticalScroll(rememberScrollState())
                 .padding(start = TonalDims.SheetPadH, end = TonalDims.SheetPadH, top = TonalDims.SheetPadTop),
         ) {
-            Box(
-                Modifier
-                    .padding(top = TonalDims.HandleTop)
-                    .align(Alignment.CenterHorizontally)
-                    .size(TonalDims.HandleWidth, TonalDims.HandleHeight)
-                    .background(TonalColors.SheetHandle, RoundedCornerShape(TonalDims.HandleHeight / 2)),
-            )
-            Text(title, style = TonalType.SheetTitle, modifier = Modifier.padding(top = TonalDims.HandleBottom, bottom = TonalDims.SheetTitleGap))
+            SheetHeader(title)
             SvSquare(state)
             HueRail(state, Modifier.padding(top = TonalDims.SvGap))
             SatRail(state, Modifier.padding(top = TonalDims.RailGap))
             AlphaRail(state, Modifier.padding(top = TonalDims.RailGap))
-
-            if (recents.isNotEmpty()) {
-                Text("Recent", style = TonalType.RailLabel, modifier = Modifier.padding(top = TonalDims.RailGap, bottom = TonalDims.RecentLabelGap))
-                // One swatch per recent; dedup happens at write time in Prefs.pushRecent.
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
-                    verticalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
-                ) {
-                    recents.forEach { swatchArgb ->
-                        Box(
-                            Modifier
-                                .size(TonalDims.RecentSize)
-                                .clip(CircleShape)
-                                .background(Color(swatchArgb))
-                                .border(TonalDims.RingWidth, TonalColors.Line14, CircleShape)
-                                .clickable(role = Role.Button) { state.setExact(swatchArgb) },
-                        )
-                    }
-                }
-            }
+            RecentRow(recents) { state.setExact(it) }
             ComparePill(state, onHex, Modifier.padding(top = if (recents.isNotEmpty()) TonalDims.RecentsBottom else TonalDims.RailGap))
         }
+        SheetButtons(onCancel, onApply)
+    }
+}
 
-        // Outside the scroll: these stay reachable however tall the body gets.
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(TonalDims.ButtonGap),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = TonalDims.SheetPadH, end = TonalDims.SheetPadH, top = TonalDims.CompareGap, bottom = TonalDims.SheetPadBottom),
-        ) {
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
-                shape = CircleShape,
-                border = BorderStroke(TonalDims.RingWidth, TonalColors.Line14),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TonalColors.Fg),
-            ) { Text("Cancel", style = TonalType.Button, color = LocalContentColor.current) }
-            Button(
-                onClick = onApply,
-                modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = TonalColors.CoralDeep, contentColor = Color.White),
-            ) { Text("Apply", style = TonalType.Button, color = LocalContentColor.current) }
+/** The handle and the title; the first two things in the scrolling body. */
+@Composable
+internal fun ColumnScope.SheetHeader(title: String) {
+    Box(
+        Modifier
+            .padding(top = TonalDims.HandleTop)
+            .align(Alignment.CenterHorizontally)
+            .size(TonalDims.HandleWidth, TonalDims.HandleHeight)
+            .background(TonalColors.SheetHandle, RoundedCornerShape(TonalDims.HandleHeight / 2)),
+    )
+    Text(title, style = TonalType.SheetTitle, modifier = Modifier.padding(top = TonalDims.HandleBottom, bottom = TonalDims.SheetTitleGap))
+}
+
+/** The recent colours as circles under their label; nothing at all when there are none. [onPick] gets the exact value. */
+@Composable
+internal fun RecentRow(recents: List<Int>, onPick: (Int) -> Unit) {
+    if (recents.isEmpty()) return
+    Text("Recent", style = TonalType.RailLabel, modifier = Modifier.padding(top = TonalDims.RailGap, bottom = TonalDims.RecentLabelGap))
+    // One swatch per recent; dedup happens at write time in Prefs.pushRecent.
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
+        verticalArrangement = Arrangement.spacedBy(TonalDims.RecentGap),
+    ) {
+        recents.forEach { swatchArgb ->
+            Box(
+                Modifier
+                    .size(TonalDims.RecentSize)
+                    .clip(CircleShape)
+                    .background(Color(swatchArgb))
+                    .border(TonalDims.RingWidth, TonalColors.Line14, CircleShape)
+                    .clickable(role = Role.Button) { onPick(swatchArgb) },
+            )
         }
+    }
+}
+
+/** Cancel and Apply, outside the scroll so they stay reachable however tall the body gets. */
+@Composable
+internal fun SheetButtons(onCancel: () -> Unit, onApply: () -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(TonalDims.ButtonGap),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = TonalDims.SheetPadH, end = TonalDims.SheetPadH, top = TonalDims.CompareGap, bottom = TonalDims.SheetPadBottom),
+    ) {
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
+            shape = CircleShape,
+            border = BorderStroke(TonalDims.RingWidth, TonalColors.Line14),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TonalColors.Fg),
+        ) { Text("Cancel", style = TonalType.Button, color = LocalContentColor.current) }
+        Button(
+            onClick = onApply,
+            modifier = Modifier.weight(1f).height(TonalDims.ButtonHeight),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = TonalColors.CoralDeep, contentColor = Color.White),
+        ) { Text("Apply", style = TonalType.Button, color = LocalContentColor.current) }
     }
 }
 
@@ -264,7 +278,7 @@ internal fun ColorPickerContent(
 private val ValueBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black))
 
 @Composable
-private fun SvSquare(state: PickerState) {
+internal fun SvSquare(state: PickerState) {
     var areaSize by remember { mutableStateOf(IntSize.Zero) }
     val latest = rememberUpdatedState(state)
     val pureHue = state.pureHue
@@ -310,7 +324,7 @@ private val HueBrush = Brush.horizontalGradient(
 )
 
 @Composable
-private fun HueRail(state: PickerState, modifier: Modifier) {
+internal fun HueRail(state: PickerState, modifier: Modifier) {
     val hue = state.hue
     RailBlock("Hue", "${hue.toInt()}°", modifier) {
         RailTrack(
@@ -323,7 +337,7 @@ private fun HueRail(state: PickerState, modifier: Modifier) {
 }
 
 @Composable
-private fun SatRail(state: PickerState, modifier: Modifier) {
+internal fun SatRail(state: PickerState, modifier: Modifier) {
     val pureHue = state.pureHue
     val brush = remember(pureHue) { Brush.horizontalGradient(listOf(TonalColors.SatRailStart, pureHue)) }
     val sat = state.sat
@@ -338,7 +352,7 @@ private fun SatRail(state: PickerState, modifier: Modifier) {
 }
 
 @Composable
-private fun AlphaRail(state: PickerState, modifier: Modifier) {
+internal fun AlphaRail(state: PickerState, modifier: Modifier) {
     val opaque = Color(state.currentArgb or 0xFF000000.toInt())
     val brush = remember(opaque) { Brush.horizontalGradient(listOf(Color.Transparent, opaque)) }
     val alphaFraction = state.alphaFraction
@@ -411,7 +425,12 @@ private fun RailTrack(fraction: () -> Float, brush: Brush, checker: Boolean, onC
 
 /** The new colour beside the old; a tap on either half opens the hex dialog. */
 @Composable
-private fun ComparePill(state: PickerState, onHex: () -> Unit, modifier: Modifier) {
+private fun ComparePill(state: PickerState, onHex: () -> Unit, modifier: Modifier) =
+    ComparePill(SolidColor(Color(state.currentArgb)), SolidColor(Color(state.old)), onHex, modifier)
+
+/** The same pill over any two fills, so a gradient can sit beside the one it replaces. */
+@Composable
+internal fun ComparePill(new: Brush, old: Brush, onHex: () -> Unit, modifier: Modifier) {
     Row(
         modifier
             .fillMaxWidth()
@@ -428,15 +447,15 @@ private fun ComparePill(state: PickerState, onHex: () -> Unit, modifier: Modifie
                 )
             },
     ) {
-        CompareHalf(Color(state.currentArgb), "New", onHex, Modifier.weight(1f))
-        CompareHalf(Color(state.old), "Old", onHex, Modifier.weight(1f))
+        CompareHalf(new, "New", onHex, Modifier.weight(1f))
+        CompareHalf(old, "Old", onHex, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun CompareHalf(color: Color, caption: String, onClick: () -> Unit, modifier: Modifier) {
+private fun CompareHalf(fill: Brush, caption: String, onClick: () -> Unit, modifier: Modifier) {
     Box(
-        modifier.fillMaxHeight().background(color).clickable(role = Role.Button, onClick = onClick),
+        modifier.fillMaxHeight().background(fill).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -453,7 +472,7 @@ private fun CompareHalf(color: Color, caption: String, onClick: () -> Unit, modi
 
 /** Hex entry dialog, AARRGGBB. Eight digits required: a shorter code is a valid prefix that parses as a different colour. */
 @Composable
-private fun HexEntryDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
+internal fun HexEntryDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
     var text by remember { mutableStateOf(initial.removePrefix("#")) }
     var refused by remember { mutableStateOf(false) }
     val digits = text.trim().removePrefix("#")

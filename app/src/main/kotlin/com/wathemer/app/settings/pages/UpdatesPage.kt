@@ -197,8 +197,8 @@ internal fun UpdatesContent(
     }
 }
 
-/** An https t.me link, so it opens in Telegram when it is installed and in a browser when it is not. */
-private fun openLink(context: Context, url: String, onMessage: (String) -> Unit) {
+/** An https link opens in the app that claims it, such as Telegram for t.me, or else in a browser. */
+internal fun openLink(context: Context, url: String, onMessage: (String) -> Unit) {
     runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

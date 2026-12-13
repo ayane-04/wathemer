@@ -3,6 +3,7 @@ package com.wathemer.app.settings.pages
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
@@ -53,12 +54,15 @@ import com.wathemer.app.settings.prefs.WallpaperAsset
 import com.wathemer.app.settings.preview.LocalPreviewWallpaper
 import com.wathemer.app.settings.preview.ThemeSnapshot
 import com.wathemer.app.settings.preview.WallpaperThumbnail
+import com.wathemer.app.settings.preview.updateChatScreen
 import com.wathemer.app.settings.preview.updateWallpaperBlur
 import com.wathemer.app.settings.preview.updateWallpaperDim
 import com.wathemer.app.settings.preview.updateWallpaperEnabled
+import com.wathemer.app.settings.preview.updateWallpaperHomeOnly
 import com.wathemer.app.settings.preview.updateWallpaperPath
 import com.wathemer.app.settings.registry.Setting
 import com.wathemer.app.settings.tonal.ActionRow
+import com.wathemer.app.settings.tonal.ChatWallLead
 import com.wathemer.app.settings.tonal.ChatWallRow
 import com.wathemer.app.settings.tonal.Glyph
 import com.wathemer.app.settings.tonal.GlyphChip
@@ -78,6 +82,7 @@ import com.wathemer.app.settings.tonal.Tone
 import com.wathemer.app.settings.tonal.actionRow
 import com.wathemer.app.settings.tonal.pageRow
 import com.wathemer.app.settings.tonal.sliderRow
+import com.wathemer.app.settings.tonal.switchRow
 import com.yalantis.ucrop.UCrop
 import java.io.File
 import kotlin.math.roundToInt
@@ -88,6 +93,18 @@ import kotlinx.coroutines.withContext
 
 private const val WALLPAPER_TAG = "WaThemer.Wallpaper"
 private const val CHAT_TAG = "WaThemer.ChatWP"
+
+/** UCrop locked to the screen's aspect and size, into a new temp under [prefix]; no caller's prefix may start another's, or its sweep takes their temp. */
+private fun screenCrop(context: Context, uri: Uri, prefix: String): Intent {
+    // Sweep leftover crops first: a pick that never came back left its temp behind.
+    context.cacheDir.listFiles()?.forEach { if (it.name.startsWith(prefix)) it.delete() }
+    val temp = File(context.cacheDir, "$prefix${System.currentTimeMillis()}.png")
+    val dm = context.resources.displayMetrics
+    return UCrop.of(uri, Uri.fromFile(temp))
+        .withAspectRatio(dm.widthPixels.toFloat(), dm.heightPixels.toFloat())
+        .withMaxResultSize(dm.widthPixels, dm.heightPixels)
+        .getIntent(context)
+}
 
 // ── Wallpaper ──
 
@@ -152,17 +169,71 @@ fun WallpaperRoute() {
     val pickLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        if (uri != null) {
-            // Sweep leftover crops first: a pick that never came back left its temp behind.
-            context.cacheDir.listFiles()?.forEach { if (it.name.startsWith("ucrop_wallpaper_")) it.delete() }
-            val tempDest = File(context.cacheDir, "ucrop_wallpaper_${System.currentTimeMillis()}.png")
-            val dm = context.resources.displayMetrics
-            val cropIntent = UCrop.of(uri, Uri.fromFile(tempDest))
-                .withAspectRatio(dm.widthPixels.toFloat(), dm.heightPixels.toFloat())
-                .withMaxResultSize(dm.widthPixels, dm.heightPixels)
-                .getIntent(context)
-            cropLauncher.launch(cropIntent)
+        if (uri != null) cropLauncher.launch(screenCrop(context, uri, "ucrop_wallpaper_"))
+    }
+
+    // The chat screen wallpaper: picked, cropped, stored and edited as the Chat wallpapers page does a chat's picture.
+    var chatScreen by remember { mutableStateOf(ChatWallpaperLibrary.chatScreen(context, prefs)) }
+    var editingChatScreen by remember { mutableStateOf(false) }
+    var removingChatScreen by remember { mutableStateOf(false) }
+    var savingChatScreen by remember { mutableStateOf(false) }
+
+    fun showChatScreen(entry: ChatWallpaperLibrary.Entry?) {
+        chatScreen = entry
+        snapshot.updateChatScreen(entry)
+    }
+
+    val chatScreenCropLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        when {
+            result.resultCode == Activity.RESULT_OK && result.data != null -> {
+                val cropped = UCrop.getOutput(result.data!!)
+                if (cropped == null) {
+                    Log.w(CHAT_TAG, "crop returned OK with no output Uri for the chat screen wallpaper")
+                    host.onMessage("Couldn't read the cropped image.")
+                } else {
+                    savingChatScreen = true
+                    scope.launch {
+                        // Off main, and NonCancellable: leaving the screen must not save the file and skip the store write.
+                        withContext(NonCancellable) {
+                            val app = context.applicationContext
+                            val outcome = withContext(Dispatchers.IO) {
+                                ChatWallpaperLibrary.putChatScreen(app, prefs) { app.contentResolver.openInputStream(cropped) }
+                                    .also { cropped.path?.let { p -> File(p).delete() } }
+                            }
+                            savingChatScreen = false
+                            when (outcome) {
+                                is ChatWallpaperLibrary.PutResult.Done -> {
+                                    showChatScreen(outcome.entry)
+                                    editingChatScreen = true
+                                    // The editor opens at once and its scrim would cover a snackbar, so this one is a Toast.
+                                    Toast.makeText(context, "${outcome.entry.name} set.", Toast.LENGTH_SHORT).show()
+                                }
+                                ChatWallpaperLibrary.PutResult.Unreadable -> host.onMessage("Couldn't read that image.")
+                                ChatWallpaperLibrary.PutResult.TooLarge -> host.onMessage("Image too big (24 MB max).")
+                                // No cap counts the chat screen wallpaper, so this never comes back.
+                                ChatWallpaperLibrary.PutResult.Full -> Unit
+                            }
+                        }
+                    }
+                }
+            }
+            // UCrop shows nothing itself on failure; without this arm a bad image closes the crop screen unexplained.
+            result.resultCode == UCrop.RESULT_ERROR -> {
+                Log.w(CHAT_TAG, "chat screen crop failed: ${result.data?.let { UCrop.getError(it) }}")
+                host.onMessage("Couldn't crop that image. Try another one.")
+            }
         }
+    }
+    val chatScreenPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        // A cancelled pick stays silent: the row was tapped here, nothing was handed over from a chat.
+        if (uri != null) chatScreenCropLauncher.launch(screenCrop(context, uri, "ucrop_chatscreen_"))
+    }
+    fun pickChatScreen() {
+        runCatching { chatScreenPickLauncher.launch("image/*") }.onFailure { host.onMessage("No image picker on this phone.") }
     }
 
     WallpaperContent(
@@ -178,23 +249,79 @@ fun WallpaperRoute() {
         },
         onChoose = {
             if (!WallpaperAsset.hasAllFilesAccess()) {
-                WallpaperAsset.requestAllFilesAccess(context)
+                if (!WallpaperAsset.requestAllFilesAccess(context)) host.onLongMessage("Allow all-files access for WaThemer in the phone's settings.")
             } else {
-                pickLauncher.launch("image/*")
+                runCatching { pickLauncher.launch("image/*") }.onFailure { host.onLongMessage("No image picker on this phone.") }
             }
         },
         onExplore = { host.nav.push(Screen.ThemeStoreWallpapers) },
+        chatScreen = chatScreen,
+        savingChatScreen = savingChatScreen,
+        onChatScreen = {
+            if (!savingChatScreen) {
+                if (chatScreen == null) pickChatScreen() else editingChatScreen = true
+            }
+        },
     )
+
+    if (editingChatScreen) {
+        chatScreen?.let { entry ->
+            ChatWallpaperEditor(
+                context = context,
+                entry = entry,
+                prefs = prefs,
+                onReplace = {
+                    editingChatScreen = false
+                    pickChatScreen()
+                },
+                onRemove = { removingChatScreen = true },
+                onChanged = { showChatScreen(it) },
+                onDismiss = { editingChatScreen = false },
+                support = null,
+                write = { dim, blur -> ChatWallpaperLibrary.setChatScreenDimBlur(prefs, entry, dim, blur) },
+            )
+        }
+    }
+
+    if (removingChatScreen) {
+        chatScreen?.let { entry ->
+            ConfirmDialog(
+                title = "Remove the ${entry.name}?",
+                body = "",
+                confirmLabel = "Remove",
+                onConfirm = {
+                    removingChatScreen = false
+                    editingChatScreen = false
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ChatWallpaperLibrary.removeChatScreen(context, prefs, entry) }
+                        showChatScreen(null)
+                        host.onMessage("Removed the ${entry.name}.")
+                    }
+                },
+                onDismiss = { removingChatScreen = false },
+            )
+        }
+    }
 }
 
 /** The page without its launchers and effect, so a preview can give it a count and no activity. */
 @Composable
-internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onChoose: () -> Unit, chatThemes: String = "None", onExplore: () -> Unit = {}) {
+internal fun WallpaperContent(
+    chatCount: Int,
+    onToggle: (Boolean) -> Unit,
+    onChoose: () -> Unit,
+    chatThemes: String = "None",
+    onExplore: () -> Unit = {},
+    chatScreen: ChatWallpaperLibrary.Entry? = null,
+    savingChatScreen: Boolean = false,
+    onChatScreen: () -> Unit = {},
+) {
     val host = LocalPageHost.current
     val prefs = host.prefs
     val snapshot = host.snapshot
     // Flips only when the switch does, so a slider step does not rebuild the page.
     val dimmed by remember { derivedStateOf { !snapshot.value.wallpaperEnabled } }
+    val homeOnly by remember { derivedStateOf { snapshot.value.wallpaperHomeOnly } }
     TonalPage(screen = Screen.Wallpaper, preview = { WallpaperPreview(snapshot) }, dimmed = dimmed) {
         mainSwitch(Setting.WALLPAPER_USE_WALLPAPER) {
             MainSwitchBar(Setting.WALLPAPER_USE_WALLPAPER, null, snapshot.value.wallpaperEnabled, onToggle)
@@ -219,6 +346,17 @@ internal fun WallpaperContent(chatCount: Int, onToggle: (Boolean) -> Unit, onCho
                 steps = 149,
                 valueLabel = { "${it.toInt()}" },
             )
+            switchRow(
+                Setting.WALLPAPER_HOME_ONLY,
+                checked = { snapshot.value.wallpaperHomeOnly },
+                onCheckedChange = { snapshot.updateWallpaperHomeOnly(prefs, it) },
+                // Once a chat screen wallpaper is set, chats without their own show that, not WhatsApp's.
+                subtitle = { if (chatScreen == null) Setting.WALLPAPER_HOME_ONLY.subtitle else "Chats without their own wallpaper show the ${ChatWallpaperLibrary.CHAT_SCREEN_NAME}" },
+            )
+            // Only while the switch is on, right under it; a search for it meanwhile opens the page and flashes nothing.
+            if (homeOnly) {
+                tile(Setting.WALLPAPER_CHAT_SCREEN, Setting.WALLPAPER_CHAT_SCREEN) { ChatScreenRow(chatScreen, savingChatScreen, onChatScreen) }
+            }
             pageRow(Screen.ChatWallpapers, state = { if (chatCount == 0) "None" else "$chatCount" })
             pageRow(Screen.ChatThemes, state = { chatThemes })
         }
@@ -258,6 +396,28 @@ private fun rememberLeadPicture(path: String?, stamp: Long): ImageBitmap? {
     if (path.isNullOrBlank() || !File(path).canRead()) return null
     // Keyed on the stamp too: the picker always writes the same file, so the path alone never changes.
     return remember(path, stamp, seam) { (seam ?: BitmapDecoder.decodeScaled(File(path), 240, 240))?.asImageBitmap() }
+}
+
+/** Select Chat Screen Wallpaper: the picture under its dim once there is one, else the chat wallpapers glyph, with the note under both. */
+@Composable
+private fun ChatScreenRow(entry: ChatWallpaperLibrary.Entry?, saving: Boolean, onClick: () -> Unit) {
+    val setting = Setting.WALLPAPER_CHAT_SCREEN
+    val picture = rememberChatScreenPicture(entry)
+    val summary = if (saving) "Saving" else null
+    if (entry == null || picture == null) {
+        ActionRow(setting.title, summary, glyph = Glyph.ChatWalls, note = setting.subtitle, onClick = onClick)
+    } else {
+        ActionRow(setting.title, summary, lead = { ChatWallLead(picture, entry.dim) }, note = setting.subtitle, onClick = onClick)
+    }
+}
+
+@Composable
+private fun rememberChatScreenPicture(entry: ChatWallpaperLibrary.Entry?): ImageBitmap? {
+    val seam = LocalPreviewWallpaper.current
+    val context = LocalContext.current
+    if (entry == null) return null
+    // Keyed on the file name, as a chat's row is: a replaced picture has a new stamp and so a new name.
+    return remember(entry.file, seam) { (seam ?: BitmapDecoder.decodeScaled(ChatWallpaperLibrary.fileOf(context, entry), 240, 240))?.asImageBitmap() }
 }
 
 // ── Chat wallpapers ──
@@ -342,15 +502,7 @@ fun ChatWallpapersRoute() {
             if (t != null && entries.none { it.jid == t.jid }) onMessage("No image chosen for ${t.name}.")
             return@rememberLauncherForActivityResult
         }
-        // Sweep leftover crops first: a pick that never came back left its temp behind.
-        context.cacheDir.listFiles()?.forEach { if (it.name.startsWith("ucrop_chat_")) it.delete() }
-        val tempDest = File(context.cacheDir, "ucrop_chat_${System.currentTimeMillis()}.png")
-        val dm = context.resources.displayMetrics
-        val cropIntent = UCrop.of(uri, Uri.fromFile(tempDest))
-            .withAspectRatio(dm.widthPixels.toFloat(), dm.heightPixels.toFloat())
-            .withMaxResultSize(dm.widthPixels, dm.heightPixels)
-            .getIntent(context)
-        cropLauncher.launch(cropIntent)
+        cropLauncher.launch(screenCrop(context, uri, "ucrop_chat_"))
     }
     fun pickFor(chat: ChatRequest) {
         target = chat
@@ -455,13 +607,15 @@ private fun ChatWallpaperEditor(
     onRemove: () -> Unit,
     onChanged: (ChatWallpaperLibrary.Entry) -> Unit,
     onDismiss: () -> Unit,
+    support: String? = ChatWallpaperLibrary.displayJid(entry.jid),
+    write: (dim: Int, blur: Int) -> ChatWallpaperLibrary.Entry = { dim, blur -> ChatWallpaperLibrary.setDimBlur(prefs, entry, dim, blur) },
 ) {
     val file = ChatWallpaperLibrary.fileOf(context, entry)
     val bitmap = remember(entry.file) { BitmapDecoder.decodeScaled(file, 600, 600)?.asImageBitmap() }
-    ThemeDialog(onDismiss) { ChatWallpaperEditorContent(entry, bitmap, prefs, onReplace, onRemove, onChanged, onDismiss) }
+    ThemeDialog(onDismiss) { ChatWallpaperEditorContent(entry, bitmap, prefs, onReplace, onRemove, onChanged, onDismiss, support, write) }
 }
 
-/** The editor without its window or its file read, so a preview can hand it the picture; the sliders keep their own values and write through the library. */
+/** The editor without its window or its file read, so a preview can hand it the picture; the sliders keep their own values and write through [write]. */
 @Composable
 internal fun ColumnScope.ChatWallpaperEditorContent(
     entry: ChatWallpaperLibrary.Entry,
@@ -471,12 +625,18 @@ internal fun ColumnScope.ChatWallpaperEditorContent(
     onRemove: () -> Unit,
     onChanged: (ChatWallpaperLibrary.Entry) -> Unit,
     onDone: () -> Unit,
+    support: String? = ChatWallpaperLibrary.displayJid(entry.jid),
+    write: (dim: Int, blur: Int) -> ChatWallpaperLibrary.Entry = { dim, blur -> ChatWallpaperLibrary.setDimBlur(prefs, entry, dim, blur) },
 ) {
     var dim by remember(entry.stamp) { mutableIntStateOf(entry.dim) }
     var blur by remember(entry.stamp) { mutableIntStateOf(entry.blur) }
+    // Read once as the editor opens: the switch and the chat screen wallpaper are on the Wallpaper page, so neither changes under it.
+    val fallback = remember(entry.jid) {
+        ChatWallpaperLibrary.fallbackFor(entry, prefs.wallpaperHomeOnly, ChatWallpaperLibrary.chatScreenEntry(prefs) != null)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(TonalDims.DialogTitleGap)) {
         Text(entry.name, style = TonalType.DialogTitle)
-        Text(ChatWallpaperLibrary.displayJid(entry.jid), style = TonalType.DialogSupport)
+        if (support != null) Text(support, style = TonalType.DialogSupport)
     }
     // The body scrolls and the dismiss stays outside it: a tall dialog on a small screen must never lose its button.
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(BodyGap)) {
@@ -488,7 +648,7 @@ internal fun ColumnScope.ChatWallpaperEditorContent(
                     value = dim.toFloat(),
                     onValueChange = { v ->
                         dim = v.roundToInt()
-                        onChanged(ChatWallpaperLibrary.setDimBlur(prefs, entry, dim, blur))
+                        onChanged(write(dim, blur))
                     },
                     range = 0f..100f,
                     steps = 99,
@@ -502,7 +662,7 @@ internal fun ColumnScope.ChatWallpaperEditorContent(
                     value = blur.toFloat(),
                     onValueChange = { v ->
                         blur = v.roundToInt()
-                        onChanged(ChatWallpaperLibrary.setDimBlur(prefs, entry, dim, blur))
+                        onChanged(write(dim, blur))
                     },
                     range = 0f..150f,
                     steps = 149,
@@ -512,7 +672,8 @@ internal fun ColumnScope.ChatWallpaperEditorContent(
         }
         Column {
             DialogAction("Replace the picture", onReplace)
-            DialogAction("Use the wallpaper instead", onRemove)
+            // The action names where the chat goes: the wallpaper, or under Only enable for homescreen the chat screen wallpaper or WhatsApp's.
+            DialogAction(fallback.label, onRemove)
         }
     }
     DialogDismiss("Done", onDone)

@@ -1,10 +1,11 @@
-// The status strip's views: ringed circles or small glass cards in a sideways row, one drawn view per contact.
+// The status strip's views: ringed circles or small cards in a sideways row, one drawn view per contact.
 package com.wathemer.app.hooks.screens
 
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
@@ -22,6 +23,7 @@ import com.wathemer.app.hooks.glass.frost
 import com.wathemer.app.hooks.glass.isNight
 import com.wathemer.app.hooks.glass.newCardGlass
 import com.wathemer.app.hooks.glass.primaryTextColor
+import com.wathemer.app.util.ChatsPlain
 import kotlin.math.ceil
 import kotlin.math.min
 
@@ -58,6 +60,13 @@ internal class StatusCellView(context: Context, private val card: Boolean) : Vie
 
     init {
         isClickable = true
+        // Without glass the card is a plain lift of whatever it sits on, in the frost's shape.
+        if (card && !ScreenOpts.glass) {
+            background = GradientDrawable().apply {
+                cornerRadius = 20f * d
+                setColor(ChatsPlain.card(night))
+            }
+        }
     }
 
     /** A contact's circle; the name is cut to the cell once here, never per frame. */
@@ -102,7 +111,7 @@ internal class StatusCellView(context: Context, private val card: Boolean) : Vie
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         // Tint over the glass behind, as the chips are; the tint is fixed so no contact name reads as a selected chip.
-        if (card && w > 0 && h > 0) {
+        if (card && ScreenOpts.glass && w > 0 && h > 0) {
             runCatching { frost(this, tintOverride = chipTint(this, CHIP_ALPHA), allowSquare = true, ignorePadding = true, radiusOverride = 20f * d) }
         }
     }

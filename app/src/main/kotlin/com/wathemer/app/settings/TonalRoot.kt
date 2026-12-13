@@ -57,9 +57,16 @@ import com.wathemer.app.settings.pages.ChatThemesRoute
 import com.wathemer.app.settings.pages.ChatTrayPage
 import com.wathemer.app.settings.pages.ChatWallpapersRoute
 import com.wathemer.app.settings.pages.ColoursPage
+import com.wathemer.app.settings.pages.DonatePage
 import com.wathemer.app.settings.pages.ExtrasEffectsPage
+import com.wathemer.app.settings.pages.ExtrasEmojiGuidePage
+import com.wathemer.app.settings.pages.ExtrasEmojiListPage
+import com.wathemer.app.settings.pages.ExtrasEmojiPage
 import com.wathemer.app.settings.pages.ExtrasFontsPage
+import com.wathemer.app.settings.pages.ExtrasIconGuidePage
+import com.wathemer.app.settings.pages.ExtrasIconListPage
 import com.wathemer.app.settings.pages.ExtrasIconsPage
+import com.wathemer.app.settings.pages.ExtrasNotificationIconPage
 import com.wathemer.app.settings.pages.ExtrasPage
 import com.wathemer.app.settings.pages.ExtrasWaePage
 import com.wathemer.app.settings.pages.FontPickerRoute
@@ -73,17 +80,20 @@ import com.wathemer.app.settings.pages.HomeBottomNavPage
 import com.wathemer.app.settings.pages.HomeChatListPage
 import com.wathemer.app.settings.pages.HomeFabPage
 import com.wathemer.app.settings.pages.HomeHeaderPage
+import com.wathemer.app.settings.pages.HomeIconRoute
 import com.wathemer.app.settings.pages.HomeMiniFabPage
 import com.wathemer.app.settings.pages.HomeSearchBarPage
 import com.wathemer.app.settings.pages.HomescreenPage
 import com.wathemer.app.settings.pages.LiquidGlassPage
 import com.wathemer.app.settings.pages.PhotoThemeRoute
+import com.wathemer.app.settings.pages.RedesignPage
 import com.wathemer.app.settings.pages.RootPage
 import com.wathemer.app.settings.pages.ScreensAreaPage
 import com.wathemer.app.settings.pages.SearchOverlay
 import com.wathemer.app.settings.pages.SelectionModePage
 import com.wathemer.app.settings.pages.StatusBarPage
 import com.wathemer.app.settings.pages.StorePage
+import com.wathemer.app.settings.pages.TAB_EMOJI
 import com.wathemer.app.settings.pages.TAB_PACKS
 import com.wathemer.app.settings.pages.TAB_WALLPAPERS
 import com.wathemer.app.settings.pages.ThemesRoute
@@ -260,6 +270,7 @@ private fun Route(screen: Screen) {
         Screen.GlassAdvanced       -> GlassAdvancedPage()
         Screen.GlassTabOrder       -> GlassTabOrderPage()
         Screen.GlassScreens        -> GlassScreensPage()
+        Screen.ScreensRedesign     -> RedesignPage()
         Screen.ScreensChats, Screen.ScreensUpdates, Screen.ScreensNewChat, Screen.ScreensCalls, Screen.ScreensCommunities,
         Screen.ScreensSettingsInfo, Screen.ScreensChatScreen -> ScreensAreaPage(screen)
 
@@ -267,6 +278,13 @@ private fun Route(screen: Screen) {
         Screen.ExtrasFonts         -> ExtrasFontsPage()
         Screen.FontPicker          -> FontPickerRoute()
         Screen.ExtrasIcons         -> ExtrasIconsPage()
+        Screen.ExtrasHomeIcon      -> HomeIconRoute()
+        Screen.ExtrasIconGuide     -> ExtrasIconGuidePage()
+        Screen.ExtrasIconList      -> ExtrasIconListPage()
+        Screen.ExtrasNotificationIcon -> ExtrasNotificationIconPage()
+        Screen.ExtrasEmoji         -> ExtrasEmojiPage()
+        Screen.ExtrasEmojiGuide    -> ExtrasEmojiGuidePage()
+        Screen.ExtrasEmojiList     -> ExtrasEmojiListPage()
         Screen.ExtrasEffects       -> ExtrasEffectsPage()
         Screen.ExtrasWae           -> ExtrasWaePage()
 
@@ -274,6 +292,8 @@ private fun Route(screen: Screen) {
         Screen.ThemeStore          -> StorePage()
         Screen.ThemeStoreIcons     -> StorePage(TAB_PACKS)
         Screen.ThemeStoreWallpapers -> StorePage(TAB_WALLPAPERS)
+        Screen.ThemeStoreEmoji     -> StorePage(TAB_EMOJI)
+        Screen.Donate              -> DonatePage()
         Screen.Updates             -> UpdatesPage()
     }
 }
